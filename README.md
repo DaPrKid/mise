@@ -47,7 +47,13 @@ docker run -d --name mise --restart unless-stopped -p 3000:3000 \
   ghcr.io/daprkid/mise:latest
 ```
 
-Or go to the Docker tab, click Add Container and paste the template URL: `https://raw.githubusercontent.com/DaPrKid/mise/main/templates/mise.xml`. Keep Appdata at `/mnt/user/appdata/mise` and click Apply.
+To use the Unraid template instead, run this in the Unraid terminal. It saves the template so it appears in the Add Container list:
+
+```sh
+mkdir -p /boot/config/plugins/dockerMan/templates-user && wget -O /boot/config/plugins/dockerMan/templates-user/my-mise.xml https://raw.githubusercontent.com/DaPrKid/mise/main/templates/mise.xml
+```
+
+Then remove the old container if you made one with `docker run` (`docker rm -f mise`; your data in appdata stays), open Docker → Add Container, pick **mise** under **User templates**, keep Appdata at `/mnt/user/appdata/mise` and click Apply. Unraid 6.10 and later have no field for pasting a template URL. The template file in the terminal is the way.
 
 Change the first `3000` in `-p 3000:3000` if port 3000 is in use. The container pulls without login when the GHCR package is public. If the pull is denied, set the package visibility to public in the package settings, or run `docker login ghcr.io` with a token that has the `read:packages` scope.
 
@@ -59,7 +65,7 @@ A running container keeps the image it started with. Something on the server mus
 
 **Unraid plugin (best when the container comes from the template)**
 
-1. Make sure mise is managed by the Unraid template from the section above. Unraid update tools skip containers that were started with a plain `docker run` command.
+1. Make sure mise is managed by the Unraid template from the section above. Unraid update tools skip containers that were started with a plain `docker run` command. Save the template to `/boot/config/plugins/dockerMan/templates-user/my-mise.xml`, then Docker → Add Container → Template → User templates → mise → Apply.
 2. Open the Apps tab and install **Auto Update Applications** (by Andrew Zawadzki).
 3. Open Plugins → Auto Update Applications. Tick mise and choose a schedule. You can also delay updates by some days.
 
