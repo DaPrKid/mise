@@ -564,6 +564,40 @@ function instagramTarget(url) {
   return { kind: match[1] === 'reels' ? 'reel' : match[1], code: match[2] };
 }
 
+function instagramShareCode(url) {
+  const match = url.pathname.match(/^\/share\/([A-Za-z0-9_-]+)\/?$/);
+  return match ? match[1] : null;
+}
+
+// The Share button gives a short instagram.com/share/... link. Follow its redirects to find the post or reel.
+async function resolveInstagramShare(code) {
+  const uaSets = [INSTAGRAM_LINK_PREVIEW_HEADERS, { 'User-Agent': 'curl/8.5.0', Accept: 'text/html,*/*' }];
+  for (const headers of uaSets) {
+    let current = `https://www.instagram.com/share/${code}/`;
+    for (let hop = 0; hop < 5; hop += 1) {
+      let res;
+      try {
+        res = await fetch(current, { redirect: 'manual', headers, signal: AbortSignal.timeout(9000) });
+      } catch {
+        break;
+      }
+      const location = res.headers.get('location');
+      if (!location) break;
+      let next;
+      try {
+        next = new URL(location, current);
+      } catch {
+        break;
+      }
+      const target = instagramTarget(next);
+      if (target) return target;
+      if (next.href === current) break;
+      current = next.href;
+    }
+  }
+  return null;
+}
+
 const INSTAGRAM_HEADERS = {
   'User-Agent': BROWSER_HEADERS['User-Agent'],
   'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
@@ -697,10 +731,11 @@ async function saveInstagramImage(imageUrl, code) {
 export async function importFromInstagram(rawUrl, captionInput = '') {
   const url = validateHttpUrl(rawUrl);
   const extraText = String(captionInput || '').trim();
-  const target = instagramTarget(url);
+  const shareCode = instagramShareCode(url);
+  const target = instagramTarget(url) || (shareCode ? await resolveInstagramShare(shareCode) : null);
   if (!target) {
     throw new ImportError(
-      'Use a link to one public Instagram post or reel, like instagram.com/p/… or instagram.com/reel/….'
+      'Use a link to one public Instagram post, reel or share link, like instagram.com/p/…, instagram.com/reel/… or instagram.com/share/….'
     );
   }
   const { kind, code } = target;

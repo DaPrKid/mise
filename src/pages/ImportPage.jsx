@@ -519,7 +519,7 @@ export default function ImportPage() {
                   />
                 </div>
                 <span className="field-hint">
-                  YouTube and Vimeo links work best. Public Instagram posts and reels also work: we read the caption and photo. For a private Instagram post, paste its caption in the box below.
+                  YouTube and Vimeo links work best. Public Instagram posts, reels and Instagram share links also work: we read the caption and photo. For a private Instagram post, paste its caption in the box below.
                 </span>
               </label>
 

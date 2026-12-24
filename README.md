@@ -4,7 +4,7 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 
 ## Features
 
-- Save a recipe from a website link, a video link, a public Instagram post or reel, pasted text or a photo of a page. Voice notes are transcribed on the machine. For Instagram, mise reads the caption text and photo from the public embed page. Private Instagram posts need the caption pasted on the Paste text tab or in the Video tab caption box.
+- Save a recipe from a website link, a video link, a public Instagram post or reel, pasted text or a photo of a page. Voice notes are transcribed on the machine. For Instagram, mise reads the caption text and photo from the public embed page. Instagram share links (instagram.com/share/...) work too; mise follows them to the post or reel. Private Instagram posts need the caption pasted on the Paste text tab or in the Video tab caption box.
 - Find recipes on the web by name, category, ingredient, meal, diet or similar recipe. Import a result in one tap.
 - Browse a starter catalog on Discover. Search and filter your own recipes.
 - Cookbooks, a weekly meal plan, a pantry list and a shopping list with prices.
