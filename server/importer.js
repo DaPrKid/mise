@@ -30,6 +30,15 @@ const BROWSER_HEADERS = {
   'Accept-Language': 'en-US,en;q=0.9'
 };
 
+// Some sites refuse browsers on server addresses but still send the page to link-preview bots or plain clients.
+const FALLBACK_CLIENT_HEADERS = [
+  {
+    'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+    'Accept': 'text/html,*/*'
+  },
+  { 'User-Agent': 'curl/8.5.0', 'Accept': '*/*' }
+];
+
 export function validateHttpUrl(input) {
   let url;
   try {
@@ -97,6 +106,17 @@ async function fetchPage(url, timeoutMs = 15000) {
       );
     } catch {
       // Keep the first response and show the friendly message below.
+    }
+  }
+  if ([401, 402, 403, 429].includes(res.status)) {
+    for (const headers of FALLBACK_CLIENT_HEADERS) {
+      try {
+        const retry = await fetchWithTimeout(url, { headers }, timeoutMs);
+        res = retry;
+        if (retry.ok) break;
+      } catch {
+        // Try the next client headers.
+      }
     }
   }
   if (!res.ok) {
