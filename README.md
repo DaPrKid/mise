@@ -36,9 +36,17 @@ The included `docker-compose.yml` builds the image locally and keeps data in the
 
 ### Unraid
 
-1. Pull access: the GitHub repository and the container package are private by default. Log in to GitHub Container Registry from the Unraid terminal with `docker login ghcr.io`. Use your GitHub user name and a GitHub token with the `read:packages` scope as the password. Skip this step if you make the repository and package public.
-2. Go to the Docker tab and click Add Container. Paste the template URL: `https://raw.githubusercontent.com/DaPrKid/mise/main/templates/mise.xml`.
-3. Keep Appdata at `/mnt/user/appdata/mise` and click Apply.
+Run one command in the Unraid terminal:
+
+```sh
+docker run -d --name mise --restart unless-stopped -p 3000:3000 \
+  -v /mnt/user/appdata/mise:/data -e PUID=99 -e PGID=100 \
+  ghcr.io/daprkid/mise:latest
+```
+
+Or go to the Docker tab, click Add Container and paste the template URL: `https://raw.githubusercontent.com/DaPrKid/mise/main/templates/mise.xml`. Keep Appdata at `/mnt/user/appdata/mise` and click Apply.
+
+Change the first `3000` in `-p 3000:3000` if port 3000 is in use. The container pulls without login when the GHCR package is public. If the pull is denied, set the package visibility to public in the package settings, or run `docker login ghcr.io` with a token that has the `read:packages` scope.
 
 GitHub Actions builds the image on each push to `main` and publishes `ghcr.io/daprkid/mise:latest`. The workflow is `.github/workflows/publish.yml`.
 
