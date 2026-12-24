@@ -35,6 +35,7 @@ RUN npm ci --omit=dev --no-audit --no-fund \
               node_modules/onnxruntime-node/bin/napi-v6/linux/arm64
 
 COPY --from=build /app/dist ./dist
+COPY public ./public
 COPY server ./server
 COPY shared ./shared
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
