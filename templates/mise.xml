@@ -1,0 +1,46 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>mise</Name>
+  <Repository>ghcr.io/daprkid/mise:latest</Repository>
+  <Registry>https://github.com/DaPrKid/mise/pkgs/container/mise</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/DaPrKid/mise/issues</Support>
+  <Project>https://github.com/DaPrKid/mise</Project>
+  <Overview>Your everyday cookbook: save recipes from anywhere and from the web, plan meals, cook step by step and build shopping lists. Self-hosted, with private accounts.</Overview>
+  <Description>mise is a self-hosted cookbook and meal planner for the whole household.
+
+Highlights:
+
+- Save recipes from a website, a video, pasted text or a photo
+- Find recipes on the web by name, category, ingredient, meal, diet or similar recipe, then import them in one tap
+- Browse a starter catalog and your own recipes with search and filters
+- Cookbooks, weekly meal plans, a pantry list and a shopping list with prices
+- Cook mode with steps, timers and serving scaling
+- Private accounts with optional two-factor sign-in
+- Installable as an app on a phone and works offline for reading
+
+No database server is needed: everything is stored in /data inside the appdata folder. The first voice import downloads a small speech model (about 45 MB). Photo text import and web search need internet access.</Description>
+  <Category>Productivity: Other</Category>
+  <WebUI>http://[IP]:[PORT:3000]</WebUI>
+  <Icon>https://raw.githubusercontent.com/DaPrKid/mise/main/public/icon-512.png</Icon>
+  <TemplateURL>https://raw.githubusercontent.com/DaPrKid/mise/main/templates/mise.xml</TemplateURL>
+  <ReadMe>https://raw.githubusercontent.com/DaPrKid/mise/main/README.md</ReadMe>
+  <ExtraParams>--restart=unless-stopped</ExtraParams>
+  <ExtraSearchTerms>recipes cookbook cooking meal plan meal planner shopping list food kitchen pantry</ExtraSearchTerms>
+  <Requires>Internet access for web recipe search and for the first download of the speech and photo text models.</Requires>
+  <License>MIT</License>
+  <Date>2026-12-24</Date>
+  <Changes>1.0.0: first release.</Changes>
+  <MinVer>6.9</MinVer>
+  <Config Name="WebUI" Target="3000" Default="3000" Mode="tcp" Description="Port for the mise web interface." Type="Port" Display="always" Required="true" Mask="false">3000</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/mise" Mode="rw" Description="Holds db.json (accounts, recipes, plans), uploads and downloaded models. Must persist across updates." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mise</Config>
+  <Config Name="PUID" Target="PUID" Default="99" Description="User ID the container runs as (99 = nobody)." Type="Variable" Display="advanced" Required="false" Mask="false">99</Config>
+  <Config Name="PGID" Target="PGID" Default="100" Description="Group ID the container runs as (100 = users)." Type="Variable" Display="advanced" Required="false" Mask="false">100</Config>
+  <Config Name="Brave Search key" Target="BRAVE_SEARCH_API_KEY" Default="" Description="Optional. API key for Brave Search in Find recipes." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Serper key" Target="SERPER_API_KEY" Default="" Description="Optional. API key for Google search through Serper in Find recipes." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="Tavily key" Target="TAVILY_API_KEY" Default="" Description="Optional. API key for Tavily search in Find recipes." Type="Variable" Display="advanced" Required="false" Mask="true"></Config>
+  <Config Name="SearXNG URL" Target="SEARXNG_URL" Default="" Description="Optional. Base URL of your own SearXNG instance. Leave blank to use searxng.world." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

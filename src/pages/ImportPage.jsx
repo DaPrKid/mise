@@ -1,0 +1,682 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useOutletContext } from 'react-router-dom';
+import {
+  ArrowRight,
+  Bookmark,
+  Camera,
+  Check,
+  ChevronLeft,
+  ClipboardPaste,
+  Copy,
+  Globe,
+  Info,
+  ListChecks,
+  LoaderCircle,
+  Mic,
+  Play,
+  Sparkles,
+  Upload
+} from 'lucide-react';
+import RecipeEditor from '../components/RecipeEditor.jsx';
+import { api } from '../api.js';
+import { copyText } from '../lib/format.js';
+import { fetchImageAsDataUrl, resizeImageFile } from '../lib/image.js';
+import { audioFileToPcmBase64 } from '../lib/audio.js';
+
+const SOURCES = [
+  {
+    key: 'paste',
+    label: 'Paste text',
+    blurb: 'Copied from anywhere',
+    icon: ClipboardPaste,
+    color: '#b54a2b',
+    soft: '#f7e0d5'
+  },
+  {
+    key: 'url',
+    label: 'Website link',
+    blurb: 'Read a recipe page',
+    icon: Globe,
+    color: '#336270',
+    soft: '#dcebee'
+  },
+  {
+    key: 'video',
+    label: 'Video link',
+    blurb: 'Captions, speech or text',
+    icon: Play,
+    color: '#7c4b6d',
+    soft: '#eee0ea'
+  },
+  {
+    key: 'photo',
+    label: 'Photo',
+    blurb: 'Read text from a picture',
+    icon: Camera,
+    color: '#4c6d55',
+    soft: '#e2eee4'
+  }
+];
+
+const HELP = {
+  paste: {
+    title: 'Any recipe, however you copied it.',
+    steps: [
+      'Paste the text exactly as you copied it. Headings are helpful, but not required.',
+      'We look for the title, ingredients, method, times and cookware.',
+      'Check the draft, tweak anything, then save it to your kitchen.'
+    ],
+    tip: 'Best results: keep one ingredient or step per line, with a heading like “Ingredients”.'
+  },
+  url: {
+    title: 'A link is all we need to start.',
+    steps: [
+      'Paste a public link to a recipe page.',
+      'We look for structured recipe data first, then the recipe card on the page.',
+      'If a site blocks us, use the browser bookmarklet above or the Paste text tab.'
+    ],
+    tip: 'Most food blogs and recipe sites work with a plain link. If a site blocks us, mise tries an archived copy and a reader copy on its own. When those miss, the bookmarklet reads the page in your browser.'
+  },
+  video: {
+    title: 'Recipes from your favourite cooking videos.',
+    steps: [
+      'Paste a YouTube or Vimeo link. When captions are available, we read the spoken recipe too.',
+      'No written recipe? Upload the video’s audio or a screen recording up to 3 minutes. We turn the speech into text on this server.',
+      'Review the draft, fix anything, then save it to your kitchen.'
+    ],
+    tip: 'You can also paste the video description or transcript by hand. Great for videos that list ingredients in the description.'
+  },
+  photo: {
+    title: 'Snap a recipe. We will read it.',
+    steps: [
+      'Upload a bright, sharp photo or screenshot with the recipe text in view.',
+      'Our text reader pulls out the lines and sorts them into a recipe draft.',
+      'Fix any words the scan misread, then save it to your kitchen.'
+    ],
+    tip: 'Best results: good light, a straight angle, and the full ingredient list and method in the photo. Printed pages and clean screenshots read best.'
+  }
+};
+
+const SAMPLE_PASTE = `Crispy Chickpea Pasta
+
+A 20-minute pantry dinner with golden chickpeas, garlicky tomatoes and a little lemon.
+
+Prep time: 10 minutes
+Cook time: 15 minutes
+Serves 4
+
+Ingredients
+8 oz rigatoni or penne
+3 tbsp olive oil
+1 can (15 oz) chickpeas, drained and dried
+3 cloves garlic, minced
+1 can (14 oz) crushed tomatoes
+1 tsp smoked paprika
+1/2 tsp chili flakes
+1 lemon, zested
+1/2 cup grated parmesan
+Salt and pepper to taste
+
+Instructions
+1. Bring a large pot of salted water to a boil. Cook the pasta until al dente; reserve 1/2 cup pasta water.
+2. Heat 2 tbsp olive oil in a large skillet over medium-high heat. Add the chickpeas and cook until golden and crisp, about 6 minutes. Transfer to a bowl.
+3. Add the remaining oil, garlic, smoked paprika and chili flakes to the skillet. Cook for 30 seconds.
+4. Stir in the crushed tomatoes and simmer for 5 minutes. Add the pasta, chickpeas, lemon zest and parmesan, loosening with pasta water.
+5. Season to taste and serve warm.
+
+Equipment
+Large pot
+Large skillet
+Colander
+Wooden spoon`;
+
+const SAMPLE_URL = 'https://www.bbcgoodfood.com/recipes/classic-lasagne';
+const SAMPLE_VIDEO = 'https://www.youtube.com/watch?v=LAYFxuyVo4Q';
+const SAMPLE_PHOTO = '/images/photo-import-example.jpg';
+
+function buildBookmarklet() {
+  const origin = typeof window !== 'undefined' ? window.location.origin : '';
+  const code = `(function(){try{var out='';var nodes=document.querySelectorAll('script[type="application/ld+json"]');for(var i=0;i<nodes.length;i++){try{var d=JSON.parse(nodes[i].textContent);var stack=[d];while(stack.length){var n=stack.pop();if(!n||typeof n!=='object')continue;if(Array.isArray(n)){for(var k=0;k<n.length;k++)stack.push(n[k]);continue}var types=Array.isArray(n['@type'])?n['@type']:[n['@type']];var t=types.join(' ').toLowerCase();if(t.indexOf('recipe')>=0&&n.recipeIngredient){var lines=[n.name||document.title,''];if(n.description)lines.push(String(n.description).replace(/<[^>]+>/g,' ')+'\\n');lines.push('Ingredients');var ings=Array.isArray(n.recipeIngredient)?n.recipeIngredient:[n.recipeIngredient];for(var a=0;a<ings.length;a++)lines.push(String(ings[a]));lines.push('','Instructions');var walk=function(v){if(!v)return;if(typeof v==='string'){lines.push(v);return}if(Array.isArray(v)){for(var b=0;b<v.length;b++)walk(v[b]);return}if(v.itemListElement)walk(v.itemListElement);else if(v.text)walk(v.text);else if(v.name)walk(v.name)};walk(n.recipeInstructions||[]);out=lines.join('\\n');break}if(n['@graph'])stack.push(n['@graph'])}}catch(e){}if(out)break}if(!out){var main=document.querySelector('article')||document.querySelector('main')||document.body;out=(main?main.innerText:document.body.innerText).replace(/\\n{3,}/g,'\\n\\n').slice(0,60000)}var bytes=new TextEncoder().encode(out);var bin='';for(var j=0;j<bytes.length;j+=32768){bin+=String.fromCharCode.apply(null,bytes.subarray(j,j+32768))}window.open(${JSON.stringify(origin + '/import#page=')}+encodeURIComponent(btoa(bin)),'_blank')}catch(e){alert('Could not send this page to mise: '+e.message)}})()`;
+  return `javascript:${encodeURIComponent(code).replace(/%20/g, ' ')}`;
+}
+
+export default function ImportPage() {
+  const { data, refresh, notify } = useOutletContext();
+  const navigate = useNavigate();
+  const [source, setSource] = useState('paste');
+  const [pasteText, setPasteText] = useState('');
+  const [url, setUrl] = useState('');
+  const [videoUrl, setVideoUrl] = useState('');
+  const [transcript, setTranscript] = useState('');
+  const [photoDataUrl, setPhotoDataUrl] = useState('');
+  const [photoName, setPhotoName] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
+  const [speechError, setSpeechError] = useState('');
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+  const [bookmarkNotice, setBookmarkNotice] = useState('');
+  const [bookmarkCopied, setBookmarkCopied] = useState(false);
+  const [blockedHelp, setBlockedHelp] = useState(false);
+  const bookmarkletRef = useRef(null);
+  const speechInputRef = useRef(null);
+  const bookmarkletHref = useMemo(() => buildBookmarklet(), []);
+
+  const help = HELP[source];
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const presetUrl = params.get('url');
+    if (presetUrl && /^https?:\/\//i.test(presetUrl)) {
+      setSource('url');
+      setUrl(presetUrl);
+    }
+  }, []);
+
+  useEffect(() => {
+    const hash = window.location.hash || '';
+    if (!hash.startsWith('#page=')) return;
+    const payload = hash.slice(6);
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+    let text = '';
+    try {
+      const binary = atob(decodeURIComponent(payload));
+      const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+      text = new TextDecoder().decode(bytes);
+    } catch {
+      setError('The page text from the bookmarklet could not be read. Copy the recipe text and paste it instead.');
+      return;
+    }
+    if (!text.trim()) {
+      setError('The bookmarklet did not find any text on that page. Copy the recipe text and paste it instead.');
+      return;
+    }
+    setSource('paste');
+    setPasteText(text);
+    setBookmarkNotice('Page received from your browser bookmarklet. We are pulling out the recipe now.');
+    setLoading(true);
+    setError('');
+    api
+      .importPaste(text)
+      .then((response) => {
+        setResult(response);
+        setBookmarkNotice('');
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      })
+      .catch((err) => {
+        setError(err.message || 'We could not find a recipe in that page. Check the text, edit it, then press Extract recipe.');
+      })
+      .finally(() => setLoading(false));
+  }, []);
+
+  const switchSource = (next) => {
+    if (loading || transcribing) return;
+    setSource(next);
+    setError('');
+    setBlockedHelp(false);
+    setSpeechError('');
+  };
+
+  const openPasteFallback = () => {
+    setSource('paste');
+    setError('');
+    setBlockedHelp(false);
+  };
+
+  const fillExample = async () => {
+    if (loading || transcribing) return;
+    setError('');
+    if (source === 'paste') {
+      setPasteText(SAMPLE_PASTE);
+    } else if (source === 'url') {
+      setUrl(SAMPLE_URL);
+    } else if (source === 'video') {
+      setVideoUrl(SAMPLE_VIDEO);
+      setTranscript('');
+      setSpeechError('');
+    } else {
+      setLoading(true);
+      try {
+        const dataUrl = await fetchImageAsDataUrl(SAMPLE_PHOTO, { maxSize: 1800, quality: 0.9 });
+        setPhotoDataUrl(dataUrl);
+        setPhotoName('Example recipe card');
+      } catch (err) {
+        setError(err.message || 'Could not load the example photo.');
+      } finally {
+        setLoading(false);
+      }
+    }
+  };
+
+  const handlePhotoFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setPhotoName(file.name);
+    try {
+      const dataUrl = await resizeImageFile(file, { maxSize: 2000, quality: 0.9 });
+      setPhotoDataUrl(dataUrl);
+    } catch (err) {
+      setError(err.message || 'Could not open that photo. Try another image.');
+      setPhotoDataUrl('');
+    }
+  };
+
+  const handleSpeechFile = async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setSpeechError('');
+    setError('');
+    setTranscribing(true);
+    try {
+      const audio = await audioFileToPcmBase64(file);
+      const { text } = await api.transcribeAudio(audio);
+      const clean = String(text || '').trim();
+      if (!clean) {
+        throw new Error('We did not hear clear words in that clip. Try a clearer or shorter clip, or paste the recipe text.');
+      }
+      setTranscript((previous) => [previous.trim(), clean].filter(Boolean).join('\n\n'));
+      notify('Speech turned into text. Check the words, then extract the recipe.');
+    } catch (err) {
+      setSpeechError(err.message || 'Could not turn that clip into text. Paste the recipe text instead.');
+    } finally {
+      setTranscribing(false);
+      if (speechInputRef.current) speechInputRef.current.value = '';
+    }
+  };
+
+  const handleExtract = async (event) => {
+    event.preventDefault();
+    if (loading || transcribing) return;
+    setError('');
+    setBlockedHelp(false);
+    setLoading(true);
+    try {
+      let response;
+      if (source === 'paste') {
+        if (!pasteText.trim()) throw new Error('Paste a recipe first, or use “Try an example”.');
+        response = await api.importPaste(pasteText);
+      } else if (source === 'url') {
+        if (!url.trim()) throw new Error('Paste a link to a recipe page first.');
+        response = await api.importUrl(url.trim());
+      } else if (source === 'video') {
+        if (!videoUrl.trim()) throw new Error('Paste a video link first, or use “Try an example”.');
+        response = await api.importVideo(videoUrl.trim(), transcript.trim());
+      } else {
+        if (!photoDataUrl) throw new Error('Choose a photo of a recipe first, or use “Try an example”.');
+        response = await api.importPhoto(photoDataUrl);
+      }
+      setResult(response);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      const message = err.message || 'We could not read that recipe. Please try again.';
+      setError(message);
+      setBlockedHelp(/blocked|bookmarklet|HTTP 4\d\d/i.test(message));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const resetImport = () => {
+    if (loading || transcribing) return;
+    setResult(null);
+    setError('');
+    setBlockedHelp(false);
+    setBookmarkNotice('');
+  };
+
+  const handleCopyBookmarklet = async () => {
+    const ok = await copyText(bookmarkletHref);
+    if (ok) {
+      setBookmarkCopied(true);
+      notify('Bookmark code copied. Save it as a bookmark in your browser.');
+      window.setTimeout(() => setBookmarkCopied(false), 2200);
+    } else {
+      notify('Could not copy the bookmark code. Select the link and copy it manually.', 'error');
+    }
+  };
+
+  const handleSave = async (payload, cookbookIds) => {
+    const { recipe } = await api.createRecipe(payload);
+    if (cookbookIds.length > 0) {
+      await Promise.all(cookbookIds.map((cookbookId) => api.addRecipeToCookbook(cookbookId, recipe.id)));
+      await refresh();
+      notify(
+        `Saved to your kitchen and ${cookbookIds.length} ${cookbookIds.length === 1 ? 'cookbook' : 'cookbooks'}.`
+      );
+    } else {
+      await refresh();
+      notify('Recipe saved to your kitchen.');
+    }
+    navigate(`/recipes/${recipe.id}`);
+  };
+
+  if (result) {
+    return (
+      <div className="page import-page">
+        <div className="detail-topbar">
+          <button type="button" className="back-link" onClick={resetImport}>
+            <ChevronLeft size={17} aria-hidden="true" />
+            Back to import options
+          </button>
+        </div>
+        <div className="import-ready-banner" role="status">
+          <span className="import-ready-icon" aria-hidden="true">
+            <Check size={20} />
+          </span>
+          <div>
+            <strong>Recipe ready to review</strong>
+            <p>{result.notice}</p>
+          </div>
+        </div>
+        <RecipeEditor
+          key={result.draft.sourceUrl || result.draft.title}
+          initial={result.draft}
+          mode="create"
+          submitLabel="Save recipe"
+          cookbooks={data.cookbooks}
+          showCookbooks
+          onSave={handleSave}
+          onCancel={resetImport}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="page import-page">
+      <header className="page-heading import-heading">
+        <div>
+          <p className="eyebrow">Import a recipe</p>
+          <h1>
+            Bring any recipe <em>home.</em>
+          </h1>
+          <p className="lede">
+            Paste it, link it, pull it from a cooking video, or snap a photo. We will sort out the ingredients, method and cookware so you can make it yours.
+          </p>
+        </div>
+        <span className="import-head-art" aria-hidden="true">
+          <Sparkles size={22} />
+        </span>
+      </header>
+
+      <div className="import-tabs" role="tablist" aria-label="Recipe source">
+        {SOURCES.map((item) => {
+          const Icon = item.icon;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={source === item.key}
+              className={`import-tab ${source === item.key ? 'is-active' : ''}`}
+              style={{ '--tab-color': item.color, '--tab-soft': item.soft }}
+              onClick={() => switchSource(item.key)}
+              disabled={loading || transcribing}
+            >
+              <span className="import-tab-icon">
+                <Icon size={21} aria-hidden="true" />
+              </span>
+              <span className="import-tab-text">
+                <strong>{item.label}</strong>
+                <span>{item.blurb}</span>
+              </span>
+              <ArrowRight size={17} className="import-tab-arrow" aria-hidden="true" />
+            </button>
+          );
+        })}
+      </div>
+
+      {bookmarkNotice ? (
+        <div className="import-bookmarklet-note" role="status">
+          <LoaderCircle size={16} className="spin" aria-hidden="true" />
+          {bookmarkNotice}
+        </div>
+      ) : null}
+
+      <div className="bookmarklet-strip" ref={bookmarkletRef}>
+        <div className="bookmarklet-copy">
+          <span className="bookmarklet-icon" aria-hidden="true"><Bookmark size={18} /></span>
+          <div>
+            <strong>Does a site block automatic reading?</strong>
+            <span>Drag this button to your bookmarks bar. On any recipe page, click it to send the page text here.</span>
+          </div>
+        </div>
+        <div className="bookmarklet-actions">
+          <a
+            className="btn btn-dark btn-sm bookmarklet-link"
+            href={bookmarkletHref}
+            draggable="true"
+            title="Drag me to your bookmarks bar"
+            onClick={(event) => {
+              event.preventDefault();
+              notify('Drag this button to your bookmarks bar, or copy the code and save it as a bookmark.');
+            }}
+          >
+            Send page to mise
+          </a>
+          <button type="button" className="btn btn-soft btn-sm" onClick={handleCopyBookmarklet}>
+            {bookmarkCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+            {bookmarkCopied ? 'Copied' : 'Copy bookmark code'}
+          </button>
+        </div>
+      </div>
+
+      <div className="import-layout">
+        <form className="import-panel" onSubmit={handleExtract} noValidate>
+          <div className="import-panel-head">
+            <p className="eyebrow">{SOURCES.find((item) => item.key === source)?.label}</p>
+            <h2>{help.title}</h2>
+          </div>
+
+          {source === 'paste' ? (
+            <label className="field">
+              <span className="field-label">Recipe text</span>
+              <textarea
+                className="input textarea import-textarea"
+                rows={14}
+                value={pasteText}
+                onChange={(event) => setPasteText(event.target.value)}
+                placeholder={'Paste your recipe here…\n\nIngredients\n2 cups flour\n…\n\nInstructions\n1. Mix…\n2. Bake…'}
+              />
+            </label>
+          ) : null}
+
+          {source === 'url' ? (
+            <label className="field">
+              <span className="field-label">Recipe page link</span>
+              <div className="input-with-icon">
+                <Globe size={18} aria-hidden="true" />
+                <input
+                  className="input"
+                  type="url"
+                  value={url}
+                  onChange={(event) => setUrl(event.target.value)}
+                  placeholder="https://example.com/best-pancakes"
+                  autoComplete="off"
+                />
+              </div>
+              <span className="field-hint">
+                Works with most food blogs and recipe sites. If a site blocks us, the bookmarklet above reads the page from your browser instead. Need an idea? <Link to="/find" className="find-link">Find recipes on the web</Link>.
+              </span>
+            </label>
+          ) : null}
+
+          {source === 'video' ? (
+            <>
+              <label className="field">
+                <span className="field-label">Video link</span>
+                <div className="input-with-icon">
+                  <Play size={18} aria-hidden="true" />
+                  <input
+                    className="input"
+                    type="url"
+                    value={videoUrl}
+                    onChange={(event) => setVideoUrl(event.target.value)}
+                    placeholder="https://www.youtube.com/watch?v=…"
+                    autoComplete="off"
+                  />
+                </div>
+                <span className="field-hint">
+                  YouTube and Vimeo links work best. We read the title, photo, description and captions when the video has them.
+                </span>
+              </label>
+
+              <div className="speech-import">
+                <div className="speech-import-head">
+                  <span className="speech-icon" aria-hidden="true"><Mic size={18} /></span>
+                  <div>
+                    <strong>Turn speech into text</strong>
+                    <p>No written recipe? Upload a video or audio clip up to 3 minutes. We transcribe the speech here on the server. MP3, WAV, M4A, WebM and MP4 work.</p>
+                  </div>
+                </div>
+                <label
+                  htmlFor="speech-import-file"
+                  className={`btn btn-soft btn-sm ${transcribing ? 'is-disabled' : ''}`}
+                >
+                  {transcribing ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Upload size={15} aria-hidden="true" />}
+                  {transcribing ? 'Listening to the clip…' : 'Upload audio or video'}
+                </label>
+                <input
+                  ref={speechInputRef}
+                  id="speech-import-file"
+                  type="file"
+                  accept="audio/*,video/mp4,video/webm,video/quicktime,video/ogg"
+                  className="sr-only"
+                  onChange={handleSpeechFile}
+                  disabled={transcribing || loading}
+                />
+                {speechError ? <p className="form-error" role="alert">{speechError}</p> : null}
+              </div>
+
+              <label className="field">
+                <span className="field-label">Video description or transcript <em>optional</em></span>
+                <textarea
+                  className="input textarea"
+                  rows={7}
+                  value={transcript}
+                  onChange={(event) => setTranscript(event.target.value)}
+                  placeholder="If the recipe is not listed on the page, paste it here — or upload the video’s audio above and the words will land here. One ingredient or step per line works best."
+                />
+                <span className="field-hint">
+                  This is used together with the link, so you can add speech or missing recipe text before extracting.
+                </span>
+              </label>
+            </>
+          ) : null}
+
+          {source === 'photo' ? (
+            <div className="photo-import">
+              <div className={`photo-drop ${photoDataUrl ? 'has-image' : ''}`}>
+                {photoDataUrl ? (
+                  <img src={photoDataUrl} alt="Recipe photo to read" />
+                ) : (
+                  <span className="photo-drop-art" aria-hidden="true"><Camera size={32} /></span>
+                )}
+              </div>
+              <div className="photo-import-side">
+                <label htmlFor="photo-import-file" className={`btn btn-primary ${loading ? 'is-disabled' : ''}`}>
+                  <Camera size={17} aria-hidden="true" />
+                  {photoDataUrl ? 'Choose another photo' : 'Choose a photo'}
+                </label>
+                <input
+                  id="photo-import-file"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  className="sr-only"
+                  onChange={handlePhotoFile}
+                  disabled={loading}
+                />
+                <p className="field-hint">
+                  {photoName ? `Selected: ${photoName}. ` : ''}
+                  Use a bright, sharp photo or screenshot with the full recipe in view. Text reader works best on printed pages and clean screenshots.
+                </p>
+              </div>
+            </div>
+          ) : null}
+
+          {error ? (
+            <div className="form-error-banner" role="alert">
+              {error}
+            </div>
+          ) : null}
+
+          {blockedHelp ? (
+            <div className="import-blocked-help" role="note">
+              <strong>That site blocked automatic reading.</strong>
+              <p>mise also tried an archived copy and a plain-text reader copy. If neither had the recipe, use one of these:</p>
+              <ol>
+                <li>Drag the “Send page to mise” button above to your bookmarks bar. Open the recipe page, then click the bookmark. The page text comes straight here.</li>
+                <li>Or select the recipe text on the page, copy it, then paste it into the Paste text tab.</li>
+              </ol>
+              <div className="import-blocked-actions">
+                <button type="button" className="btn btn-soft btn-sm" onClick={openPasteFallback}>
+                  <ClipboardPaste size={15} aria-hidden="true" />
+                  Open Paste text tab
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  onClick={() => bookmarkletRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                >
+                  <Bookmark size={15} aria-hidden="true" />
+                  Show the bookmark button
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <div className="import-panel-actions">
+            <button type="submit" className="btn btn-primary btn-lg" disabled={loading || transcribing}>
+              {loading ? (
+                <>
+                  <LoaderCircle size={19} className="spin" aria-hidden="true" />
+                  {source === 'photo' ? 'Reading the photo…' : 'Reading the recipe…'}
+                </>
+              ) : (
+                <>
+                  <Sparkles size={18} aria-hidden="true" />
+                  Extract recipe
+                </>
+              )}
+            </button>
+            <button type="button" className="text-action" onClick={fillExample} disabled={loading || transcribing}>
+              Try an example
+            </button>
+          </div>
+        </form>
+
+        <aside className="import-aside">
+          <div className="import-aside-art" aria-hidden="true">
+            <span className="art-sheet back" />
+            <span className="art-sheet mid" />
+            <span className="art-sheet front">
+              <Sparkles size={24} />
+              <i />
+              <i />
+              <i />
+            </span>
+          </div>
+          <p className="eyebrow">How it works</p>
+          <h2>{help.title}</h2>
+          <ol className="import-steps">
+            {help.steps.map((step, index) => (
+              <li key={index}>
+                <span>{index + 1}</span>
+                <p>{step}</p>
+              </li>
+            ))}
+          </ol>
+          <div className="import-tip">
+            <Info size={17} aria-hidden="true" />
+            <p>{help.tip}</p>
+          </div>
+          <div className="import-check-list">
+            <ListChecks size={17} aria-hidden="true" />
+            <span>Nothing is saved until you press “Save recipe”.</span>
+          </div>
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,24 @@
+services:
+  mise:
+    build: .
+    image: mise:local
+    container_name: mise
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      DATA_FILE: /data/db.json
+      # Unraid defaults: nobody (99) / users (100). Override with PUID/PGID.
+      PUID: ${PUID:-99}
+      PGID: ${PGID:-100}
+      # Optional web search keys. Without keys the app uses SearXNG and Bing.
+      BRAVE_SEARCH_API_KEY: ${BRAVE_SEARCH_API_KEY:-}
+      SERPER_API_KEY: ${SERPER_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      SEARXNG_URL: ${SEARXNG_URL:-}
+    volumes:
+      - mise-data:/data
+    restart: unless-stopped
+
+volumes:
+  mise-data:

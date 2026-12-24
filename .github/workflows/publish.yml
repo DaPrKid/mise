@@ -1,0 +1,73 @@
+name: Publish image
+
+# Publishes ghcr.io/<owner>/mise. A push to main or a manual run on main
+# (tagged main, plus latest), and a version tag (v1.0.0 -> 1.0.0, plus latest),
+# builds and pushes the image.
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: Build and push to GHCR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Work out the image tags
+        run: |
+          set -euo pipefail
+          # GHCR requires a lowercase image path; the account name is not.
+          owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          echo "IMAGE=ghcr.io/${owner}/mise" >> "$GITHUB_ENV"
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            echo "VERSION=${version}" >> "$GITHUB_ENV"
+            echo "EXTRA_TAG=latest" >> "$GITHUB_ENV"
+          else
+            echo "VERSION=main" >> "$GITHUB_ENV"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+              echo "EXTRA_TAG=latest" >> "$GITHUB_ENV"
+            else
+              echo "EXTRA_TAG=" >> "$GITHUB_ENV"
+            fi
+          fi
+
+      - name: Push with the workflow token, no personal token needed
+        run: |
+          set -euo pipefail
+          echo "${{ secrets.GITHUB_TOKEN }}" \
+            | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Build and push
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          img_args=(-t "$IMAGE:$VERSION" -t "$IMAGE:sha-$SHORT_SHA")
+          if [ -n "$EXTRA_TAG" ]; then img_args+=(-t "$IMAGE:$EXTRA_TAG"); fi
+          docker build "${img_args[@]}" .
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:sha-$SHORT_SHA"
+          if [ -n "$EXTRA_TAG" ]; then docker push "$IMAGE:$EXTRA_TAG"; fi
+          {
+            echo "### Published"
+            echo
+            echo "- \`$IMAGE:$VERSION\`"
+            echo "- \`$IMAGE:sha-$SHORT_SHA\`"
+            if [ -n "$EXTRA_TAG" ]; then echo "- \`$IMAGE:$EXTRA_TAG\`"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check the pushed image pulls back
+        run: |
+          set -euo pipefail
+          docker pull "$IMAGE:$VERSION"
+          echo "OK: pull succeeded"

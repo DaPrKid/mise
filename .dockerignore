@@ -1,0 +1,15 @@
+.git
+.gitignore
+.github
+node_modules
+dist
+shots
+docker-compose.yml
+server/data/db.json
+server/data/db.json.tmp
+server/data/uploads
+server/data/models
+server/data/ocr-cache
+*.log
+.env
+.env.*

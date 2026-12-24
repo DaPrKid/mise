@@ -1,0 +1,151 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInitialDb } from './seed.js';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const dataFile = process.env.DATA_FILE || path.join(here, 'data', 'db.json');
+
+export const dataDir = path.dirname(dataFile);
+export const uploadsDir = path.join(dataDir, 'uploads');
+
+let db = null;
+
+export function getDataFile() {
+  return dataFile;
+}
+
+export function getUploadsDir() {
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  return uploadsDir;
+}
+
+export function emptyKitchen() {
+  return {
+    recipes: [],
+    cookbooks: [],
+    shopping: [],
+    mealPlan: [],
+    pantry: [],
+    planShares: [],
+    settings: { units: 'original' }
+  };
+}
+
+function normalizePrice(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null;
+}
+
+export function normalizeRecipe(recipe) {
+  if (!recipe || typeof recipe !== 'object') return recipe;
+  return {
+    ...recipe,
+    notes: typeof recipe.notes === 'string' ? recipe.notes : '',
+    cookCount: Number.isFinite(Number(recipe.cookCount)) ? Math.max(0, Math.round(Number(recipe.cookCount))) : 0,
+    lastCookedAt: typeof recipe.lastCookedAt === 'string' ? recipe.lastCookedAt : null,
+    history: Array.isArray(recipe.history) ? recipe.history : []
+  };
+}
+
+export function normalizeCookbook(cookbook) {
+  if (!cookbook || typeof cookbook !== 'object') return cookbook;
+  return {
+    ...cookbook,
+    recipeIds: Array.isArray(cookbook.recipeIds) ? cookbook.recipeIds : [],
+    shareToken: typeof cookbook.shareToken === 'string' && cookbook.shareToken ? cookbook.shareToken : null
+  };
+}
+
+export function normalizeShoppingItem(item) {
+  if (!item || typeof item !== 'object') return item;
+  return {
+    ...item,
+    price: normalizePrice(item.price)
+  };
+}
+
+export function normalizeMealEntry(entry) {
+  if (!entry || typeof entry !== 'object') return entry;
+  const leftover = Math.round(Number(entry.leftoverServings));
+  return {
+    ...entry,
+    cookedAt: typeof entry.cookedAt === 'string' ? entry.cookedAt : null,
+    leftoverServings: Number.isFinite(leftover) ? Math.min(500, Math.max(0, leftover)) : 0
+  };
+}
+
+export function normalizePlanShare(share) {
+  if (!share || typeof share !== 'object') return null;
+  if (typeof share.token !== 'string' || !/^[A-Za-z0-9_-]{6,60}$/.test(share.token)) return null;
+  if (typeof share.start !== 'string' || typeof share.end !== 'string') return null;
+  return {
+    id: typeof share.id === 'string' && share.id ? share.id : share.token,
+    token: share.token,
+    start: share.start,
+    end: share.end,
+    createdAt: typeof share.createdAt === 'string' ? share.createdAt : new Date().toISOString()
+  };
+}
+
+export function normalizeKitchen(input) {
+  const raw = input && typeof input === 'object' ? input : {};
+  const settings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
+  return {
+    recipes: Array.isArray(raw.recipes) ? raw.recipes.map(normalizeRecipe) : [],
+    cookbooks: Array.isArray(raw.cookbooks) ? raw.cookbooks.map(normalizeCookbook) : [],
+    shopping: Array.isArray(raw.shopping) ? raw.shopping.map(normalizeShoppingItem) : [],
+    mealPlan: Array.isArray(raw.mealPlan) ? raw.mealPlan.map(normalizeMealEntry) : [],
+    pantry: Array.isArray(raw.pantry) ? raw.pantry : [],
+    planShares: Array.isArray(raw.planShares) ? raw.planShares.map(normalizePlanShare).filter(Boolean) : [],
+    settings: {
+      units: settings.units === 'metric' ? 'metric' : 'original'
+    }
+  };
+}
+
+export function initialKitchen() {
+  return normalizeKitchen(createInitialDb());
+}
+
+export function initStore() {
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(uploadsDir, { recursive: true });
+  if (fs.existsSync(dataFile)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(dataFile, 'utf8'));
+      if (parsed && Array.isArray(parsed.users) && parsed.kitchens && typeof parsed.kitchens === 'object') {
+        db = { users: parsed.users, sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [], kitchens: {} };
+        for (const [userId, kitchen] of Object.entries(parsed.kitchens)) {
+          db.kitchens[userId] = normalizeKitchen(kitchen);
+        }
+      } else {
+        // Older single-kitchen data cannot be assigned to a private account. Start with clean accounts instead.
+        db = { users: [], sessions: [], kitchens: {} };
+        saveStore();
+      }
+    } catch (error) {
+      console.error('Could not read the saved data file, starting with empty accounts.', error.message);
+      db = { users: [], sessions: [], kitchens: {} };
+      saveStore();
+    }
+  } else {
+    db = { users: [], sessions: [], kitchens: {} };
+    saveStore();
+  }
+  return db;
+}
+
+export function getDb() {
+  if (!db) initStore();
+  return db;
+}
+
+export function saveStore() {
+  if (!db) return;
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmp = `${dataFile}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmp, dataFile);
+}
