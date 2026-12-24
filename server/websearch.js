@@ -11,7 +11,8 @@ import {
   FIND_TIMES,
   FIND_OCCASIONS,
   FIND_SERVINGS,
-  FIND_EFFORT
+  FIND_EFFORT,
+  FIND_SITES
 } from '../shared/webSearchOptions.js';
 
 export class WebSearchError extends Error {
@@ -135,23 +136,84 @@ function pickOption(list, raw) {
   return list.find((item) => String(item.value) === value) || null;
 }
 
-function parseSite(raw) {
+function normalizeSiteName(value) {
+  return String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+}
+
+const SITE_ALIASES = (() => {
+  const map = new Map();
+  const add = (alias, host) => {
+    const key = normalizeSiteName(alias);
+    if (key && !map.has(key)) map.set(key, host);
+  };
+  for (const site of FIND_SITES) {
+    const host = site.value.toLowerCase();
+    add(host, host);
+    add(site.label, host);
+    add(host.replace(/\.[a-z0-9]+$/, ''), host);
+    for (const alias of site.aliases || []) add(alias, host);
+  }
+  return map;
+})();
+
+function isHostLike(value) {
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(value);
+}
+
+function stripSiteFiller(value) {
+  return String(value || '')
+    .replace(/^(?:(?:recipes?|recipe)\s+from\s+|from\s+|on\s+|only\s+(?:from|on)\s+|site[:=]?\s*|website\s+)/i, '')
+    .trim();
+}
+
+// Turns a website name ("Allrecipes", "bbc good food") or address into a host name.
+function resolveSiteHost(raw) {
   const input = cleanText(firstValue(raw), 120);
   if (!input) return '';
-  const host = input
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .split('/')[0]
-    .replace(/^www\./, '');
-  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) {
-    throw new WebSearchError('Enter a website like bbcgoodfood.com. Do not add spaces or a page path.', 400);
+  let text = input.toLowerCase().trim();
+  text = text.replace(/^https?:\/\//, '').replace(/^www\./, '');
+  text = text.split(/[/?#]/)[0].trim();
+  if (!text) return '';
+  if (isHostLike(text)) return text;
+  const alias = SITE_ALIASES.get(normalizeSiteName(text));
+  if (alias) return alias;
+  if (/^[a-z0-9-]+$/.test(text) && text.length >= 3) return `${text}.com`;
+  throw new WebSearchError('Enter a website name or address, like “allrecipes” or “bbcgoodfood.com”.', 400);
+}
+
+// Pulls a website out of the main search words: "allrecipes pasta" → site allrecipes.com, words "pasta".
+function splitSiteFromQuery(rawQ) {
+  const text = cleanText(firstValue(rawQ), 160).replace(/\s+/g, ' ').trim();
+  if (!text) return { q: '', site: '' };
+  const rest = stripSiteFiller(text);
+  const tokens = rest.split(' ').filter(Boolean);
+  if (!tokens.length) return { q: text, site: '' };
+  const cleanRemaining = (value) => {
+    let remaining = stripSiteFiller(value);
+    if (/^recipes?$/i.test(remaining.trim())) remaining = '';
+    return remaining;
+  };
+  const first = tokens[0].replace(/[.,;:!?]+$/, '');
+  const firstHost = first.toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split('/')[0];
+  if (isHostLike(firstHost)) {
+    return { q: cleanRemaining(tokens.slice(1).join(' ')), site: firstHost };
   }
-  return host;
+  for (let n = Math.min(tokens.length, 4); n >= 1; n -= 1) {
+    const candidate = tokens.slice(0, n).join(' ').replace(/[.,;:!?]+$/, '');
+    const host = SITE_ALIASES.get(normalizeSiteName(candidate));
+    if (!host) continue;
+    return { q: cleanRemaining(tokens.slice(n).join(' ')), site: host };
+  }
+  return { q: text, site: '' };
 }
 
 function parseFindParams(rawQuery = {}) {
   const source = rawQuery && typeof rawQuery === 'object' ? rawQuery : {};
-  const q = cleanWords(firstValue(source.q), 120);
+  const rawQ = firstValue(source.q);
+  const fromQuery = splitSiteFromQuery(rawQ);
+  const explicitSite = resolveSiteHost(source.site);
+  const site = explicitSite || fromQuery.site;
+  const q = cleanWords(fromQuery.site ? fromQuery.q : rawQ, 120);
   const dietRaw = firstValue(source.diet).toLowerCase();
   const dietAllowed = new Set(FIND_DIETS.map((item) => item.value));
   const diet = [...new Set(dietRaw.split(',').map((item) => cleanText(item, 30)).filter((item) => dietAllowed.has(item)))];
@@ -170,7 +232,7 @@ function parseFindParams(rawQuery = {}) {
     occasion: pickOption(FIND_OCCASIONS, source.occasion),
     servings: pickOption(FIND_SERVINGS, source.servings),
     effort: pickOption(FIND_EFFORT, source.effort),
-    site: parseSite(source.site),
+    site,
     similarTo: similarRaw
   };
 }
@@ -565,6 +627,7 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
   }
 
   const siteHost = params.site || '';
+  const siteBrowsing = Boolean(siteHost) && keywordTokens.length === 0 && softTerms.length === 0;
   const seen = new Set();
   const candidates = [];
   rawItems.forEach((item, index) => {
@@ -624,7 +687,12 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
 
     // Leave out pages that show no sign at all of being a recipe.
     const looksLikeRecipe =
-      recipePath || /\brecipes?\b/i.test(haystack) || matchedIngredients.length > 0 || keywordHits > 0 || softMatched > 0;
+      recipePath ||
+      /\brecipes?\b/i.test(haystack) ||
+      matchedIngredients.length > 0 ||
+      keywordHits > 0 ||
+      softMatched > 0 ||
+      siteBrowsing;
     if (!looksLikeRecipe) return;
 
     const segments = path.split('/').filter(Boolean);
@@ -700,6 +768,7 @@ export async function findWebRecipes(rawQuery, kitchen) {
   return {
     query,
     provider,
+    site: params.site || '',
     results,
     total: results.length,
     similarTo: similarRecipe ? { id: similarRecipe.id, title: similarRecipe.title } : null

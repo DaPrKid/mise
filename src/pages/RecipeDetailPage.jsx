@@ -14,6 +14,7 @@ import {
   Flame,
   History as HistoryIcon,
   Link2,
+  Lock,
   Minus,
   Pencil,
   Plus,
@@ -70,6 +71,7 @@ export default function RecipeDetailPage() {
 
   const [servings, setServings] = useState(recipe?.baseServings || 4);
   const [ratingBusy, setRatingBusy] = useState(false);
+  const [visibilityBusy, setVisibilityBusy] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [listFlash, setListFlash] = useState(false);
   const flashTimer = useRef(null);
@@ -145,6 +147,7 @@ export default function RecipeDetailPage() {
     );
   }
 
+  const readOnly = Boolean(recipe.readOnly);
   const meta = CATEGORY_META[recipe.category] || CATEGORY_META.dinner;
   const units = data.settings?.units === 'metric' ? 'metric' : 'original';
   const safeServings = Math.min(100, Math.max(1, Math.round(Number(servings) || recipe.baseServings)));
@@ -180,6 +183,21 @@ export default function RecipeDetailPage() {
       notify(error.message || 'Could not save your rating.', 'error');
     } finally {
       setRatingBusy(false);
+    }
+  };
+
+  const handleToggleVisibility = async () => {
+    if (visibilityBusy || readOnly) return;
+    setVisibilityBusy(true);
+    const wasPrivate = Boolean(recipe.private);
+    try {
+      await api.setRecipePrivate(recipe.id, !wasPrivate);
+      await refresh();
+      notify(wasPrivate ? 'This recipe is now shared with everyone.' : 'This recipe is now private. Only you can see it.');
+    } catch (error) {
+      notify(error.message || 'Could not change who can see this recipe.', 'error');
+    } finally {
+      setVisibilityBusy(false);
     }
   };
 
@@ -385,16 +403,23 @@ export default function RecipeDetailPage() {
           <ChevronLeft size={17} aria-hidden="true" />
           All recipes
         </Link>
-        <div className="detail-tools">
-          <Link to={`/recipes/${recipe.id}/edit`} className="icon-label-btn">
-            <Pencil size={15} aria-hidden="true" />
-            Edit
-          </Link>
-          <button type="button" className="icon-label-btn danger" onClick={() => setDeleteOpen(true)}>
-            <Trash2 size={15} aria-hidden="true" />
-            Delete
-          </button>
-        </div>
+        {readOnly ? (
+          <span className="shared-readonly-pill">
+            <Users size={14} aria-hidden="true" />
+            Shared by {recipe.sharedBy}
+          </span>
+        ) : (
+          <div className="detail-tools">
+            <Link to={`/recipes/${recipe.id}/edit`} className="icon-label-btn">
+              <Pencil size={15} aria-hidden="true" />
+              Edit
+            </Link>
+            <button type="button" className="icon-label-btn danger" onClick={() => setDeleteOpen(true)}>
+              <Trash2 size={15} aria-hidden="true" />
+              Delete
+            </button>
+          </div>
+        )}
       </div>
 
       <article className="detail-hero">
@@ -434,6 +459,29 @@ export default function RecipeDetailPage() {
           </div>
           <h1>{recipe.title}</h1>
           <p className="detail-desc">{recipe.description}</p>
+          {readOnly ? (
+            <p className="visibility-note">
+              <Users size={14} aria-hidden="true" />
+              Shared by {recipe.sharedBy}. You can cook it, plan it and add it to your lists. Only {recipe.sharedBy} can edit or remove it.
+            </p>
+          ) : (
+            <p className={`visibility-note ${recipe.private ? 'is-private' : ''}`}>
+              {recipe.private ? <Lock size={14} aria-hidden="true" /> : <Users size={14} aria-hidden="true" />}
+              <span>
+                {recipe.private
+                  ? 'Private — only you can see this recipe.'
+                  : 'Shared — everyone on this server can see this recipe.'}
+              </span>
+              <button
+                type="button"
+                className="text-action"
+                onClick={handleToggleVisibility}
+                disabled={visibilityBusy}
+              >
+                {visibilityBusy ? 'Saving…' : recipe.private ? 'Share with everyone' : 'Make private'}
+              </button>
+            </p>
+          )}
 
           <div className="detail-facts">
             <div className="fact">
@@ -472,10 +520,12 @@ export default function RecipeDetailPage() {
               <strong>{avg ? avg.toFixed(1) : 'Not rated yet'}</strong>
               {recipe.ratingCount ? <span>({recipe.ratingCount} {recipe.ratingCount === 1 ? 'rating' : 'ratings'})</span> : null}
             </div>
-            <div className="rating-action">
-              <span>{recipe.userRating ? 'Your rating' : 'Tap to rate'}</span>
-              <RatingInput value={recipe.userRating} onChange={handleRate} disabled={ratingBusy} />
-            </div>
+            {!readOnly ? (
+              <div className="rating-action">
+                <span>{recipe.userRating ? 'Your rating' : 'Tap to rate'}</span>
+                <RatingInput value={recipe.userRating} onChange={handleRate} disabled={ratingBusy} />
+              </div>
+            ) : null}
           </div>
 
           <div className="detail-actions">
@@ -504,10 +554,12 @@ export default function RecipeDetailPage() {
               <Printer size={17} aria-hidden="true" />
               Print / PDF
             </button>
-            <button type="button" className="btn btn-soft btn-lg" onClick={openShare}>
-              <Share2 size={17} aria-hidden="true" />
-              Share
-            </button>
+            {!readOnly ? (
+              <button type="button" className="btn btn-soft btn-lg" onClick={openShare}>
+                <Share2 size={17} aria-hidden="true" />
+                Share
+              </button>
+            ) : null}
             <button type="button" className="btn btn-soft btn-lg" onClick={openCookbookPicker}>
               <BookMarked size={17} aria-hidden="true" />
               {memberCookbooks.length ? 'Saved in cookbooks' : 'Add to cookbook'}
@@ -671,6 +723,7 @@ export default function RecipeDetailPage() {
             )}
           </section>
 
+          {!readOnly ? (
           <section className="side-card notes-card">
             <div className="side-card-head">
               <span className="side-icon"><StickyNote size={18} aria-hidden="true" /></span>
@@ -701,7 +754,9 @@ export default function RecipeDetailPage() {
               </button>
             </div>
           </section>
+          ) : null}
 
+          {!readOnly ? (
           <section className="side-card history-card">
             <div className="side-card-head">
               <span className="side-icon"><HistoryIcon size={18} aria-hidden="true" /></span>
@@ -752,6 +807,7 @@ export default function RecipeDetailPage() {
               I made this
             </button>
           </section>
+          ) : null}
 
           <section className="side-card cookbook-panel">
             <div className="side-card-head">

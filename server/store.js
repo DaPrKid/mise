@@ -43,6 +43,7 @@ export function normalizeRecipe(recipe) {
   return {
     ...recipe,
     notes: typeof recipe.notes === 'string' ? recipe.notes : '',
+    private: Boolean(recipe.private),
     cookCount: Number.isFinite(Number(recipe.cookCount)) ? Math.max(0, Math.round(Number(recipe.cookCount))) : 0,
     lastCookedAt: typeof recipe.lastCookedAt === 'string' ? recipe.lastCookedAt : null,
     history: Array.isArray(recipe.history) ? recipe.history : []

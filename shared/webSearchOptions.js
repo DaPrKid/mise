@@ -119,6 +119,34 @@ export const FIND_EFFORT = [
   { value: 'advanced', label: 'Project', query: 'advanced' }
 ];
 
+// Recipe websites the finder can browse. A cook can type the label or the domain.
+export const FIND_SITES = [
+  { value: 'allrecipes.com', label: 'Allrecipes', aliases: ['all recipes'] },
+  { value: 'bbcgoodfood.com', label: 'BBC Good Food', aliases: ['bbc', 'bbc food'] },
+  { value: 'foodnetwork.com', label: 'Food Network' },
+  { value: 'seriouseats.com', label: 'Serious Eats' },
+  { value: 'bonappetit.com', label: 'Bon Appétit', aliases: ['bon appetit'] },
+  { value: 'epicurious.com', label: 'Epicurious' },
+  { value: 'cooking.nytimes.com', label: 'NYT Cooking', aliases: ['new york times cooking', 'nytimes cooking', 'nytimes'] },
+  { value: 'delish.com', label: 'Delish' },
+  { value: 'tasteofhome.com', label: 'Taste of Home' },
+  { value: 'simplyrecipes.com', label: 'Simply Recipes' },
+  { value: 'thekitchn.com', label: 'The Kitchn', aliases: ['kitchn'] },
+  { value: 'recipetineats.com', label: 'RecipeTin Eats', aliases: ['recipe tin eats'] },
+  { value: 'budgetbytes.com', label: 'Budget Bytes' },
+  { value: 'skinnytaste.com', label: 'Skinnytaste', aliases: ['skinny taste'] },
+  { value: 'food52.com', label: 'Food52', aliases: ['food 52'] },
+  { value: 'jamieoliver.com', label: 'Jamie Oliver' },
+  { value: 'kingarthurbaking.com', label: 'King Arthur Baking' },
+  { value: 'justonecookbook.com', label: 'Just One Cookbook' },
+  { value: 'loveandlemons.com', label: 'Love and Lemons' },
+  { value: 'minimalistbaker.com', label: 'Minimalist Baker' },
+  { value: 'food.com', label: 'Food.com', aliases: ['food com'] },
+  { value: 'tasty.co', label: 'Tasty' },
+  { value: 'halfbakedharvest.com', label: 'Half Baked Harvest' },
+  { value: 'sallysbakingaddiction.com', label: 'Sally’s Baking Addiction', aliases: ['sallys baking addiction', 'sallys baking'] }
+];
+
 // One-tap searches that show off different ways to ask.
 export const FIND_IDEAS = [
   { id: 'pasta-30', label: '30-minute pasta', params: { q: 'pasta', time: '30' } },

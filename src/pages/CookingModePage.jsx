@@ -226,7 +226,7 @@ export default function CookingModePage({ data, refresh, notify }) {
   };
 
   const handleMade = async () => {
-    if (madeBusy || !recipe) return;
+    if (madeBusy || !recipe || recipe.readOnly) return;
     setMadeBusy(true);
     try {
       await api.markCooked(recipe.id, {});
@@ -291,9 +291,11 @@ export default function CookingModePage({ data, refresh, notify }) {
           <p className="eyebrow">Cooking mode complete</p>
           <h1>You made {recipe.title}.</h1>
           <p>
-            {recipe.cookCount > 0
-              ? `That makes ${recipe.cookCount} ${recipe.cookCount === 1 ? 'time' : 'times'} you have cooked this recipe.`
-              : 'We hope it was worth the wait. Save it to your cooking history so you remember the next time.'}
+            {recipe.readOnly
+              ? 'We hope it was worth the wait.'
+              : recipe.cookCount > 0
+                ? `That makes ${recipe.cookCount} ${recipe.cookCount === 1 ? 'time' : 'times'} you have cooked this recipe.`
+                : 'We hope it was worth the wait. Save it to your cooking history so you remember the next time.'}
           </p>
           {planEntry ? (
             <form className="cook-leftover-form" onSubmit={handlePlanCooked}>
@@ -327,7 +329,7 @@ export default function CookingModePage({ data, refresh, notify }) {
             {!planEntry && madeSaved ? (
               <span className="cook-made-saved"><Check size={17} aria-hidden="true" /> Saved to your cooking history.</span>
             ) : null}
-            {!planEntry && !madeSaved ? (
+            {!planEntry && !madeSaved && !recipe.readOnly ? (
               <button type="button" className="btn btn-primary btn-lg" onClick={handleMade} disabled={madeBusy}>
                 <HistoryIcon size={18} aria-hidden="true" />
                 {madeBusy ? 'Saving…' : 'I made this'}

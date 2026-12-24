@@ -107,6 +107,8 @@ export const api = {
   updateRecipe: (id, payload) => request(`/api/recipes/${id}`, { method: 'PUT', body: payload }),
   deleteRecipe: (id) => request(`/api/recipes/${id}`, { method: 'DELETE' }),
   rateRecipe: (id, rating) => request(`/api/recipes/${id}/rate`, { method: 'POST', body: { rating } }),
+  setRecipePrivate: (id, isPrivate) =>
+    request(`/api/recipes/${id}/visibility`, { method: 'PATCH', body: { private: isPrivate } }),
   shareRecipe: (id) => request(`/api/recipes/${id}/share`, { method: 'POST' }),
   getSharedRecipe: (token) => request(`/api/share/${token}`),
   updateRecipeNotes: (id, notes) => request(`/api/recipes/${id}/notes`, { method: 'PUT', body: { notes } }),

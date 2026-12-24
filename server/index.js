@@ -175,6 +175,67 @@ function findCookbookOr404(kitchen, id) {
   return cookbook;
 }
 
+// Recipes from other people's kitchens that are not marked private.
+function sharedRecipesForViewer(db, viewerId, kitchen) {
+  const out = [];
+  for (const [ownerId, other] of Object.entries(db.kitchens)) {
+    if (ownerId === viewerId) continue;
+    const owner = db.users.find((user) => user.id === ownerId);
+    for (const recipe of other.recipes) {
+      if (recipe.private) continue;
+      out.push({ recipe, ownerName: owner?.name || 'Another user' });
+    }
+  }
+  return out;
+}
+
+function visibleRecipesMap(db, viewerId, kitchen) {
+  const map = new Map();
+  for (const recipe of kitchen.recipes) map.set(recipe.id, recipe);
+  for (const { recipe } of sharedRecipesForViewer(db, viewerId, kitchen)) {
+    if (!map.has(recipe.id)) map.set(recipe.id, recipe);
+  }
+  return map;
+}
+
+function visibleRecipeList(db, viewerId, kitchen) {
+  return [...kitchen.recipes, ...sharedRecipesForViewer(db, viewerId, kitchen).map(({ recipe }) => recipe)];
+}
+
+// A recipe the viewer can read: their own, or a shared recipe from someone else.
+function findVisibleRecipeOr404(db, viewerId, kitchen, id) {
+  const own = kitchen.recipes.find((recipe) => recipe.id === id);
+  if (own) return { recipe: own, owned: true };
+  const shared = sharedRecipesForViewer(db, viewerId, kitchen).find(({ recipe }) => recipe.id === id);
+  if (shared) return { recipe: shared.recipe, owned: false };
+  throw new ApiError(404, 'Recipe not found.');
+}
+
+// A recipe the viewer owns. Shared recipes stay read-only for everyone else.
+function findOwnRecipeOr404(db, req, id) {
+  const recipe = req.kitchen.recipes.find((item) => item.id === id);
+  if (recipe) return recipe;
+  const shared = sharedRecipesForViewer(db, req.user.id, req.kitchen).some(({ recipe: item }) => item.id === id);
+  if (shared) throw new ApiError(403, 'This recipe belongs to someone else. Only the owner can change it.');
+  throw new ApiError(404, 'Recipe not found.');
+}
+
+function cleanupRecipeReferences(db, recipeId) {
+  for (const kitchen of Object.values(db.kitchens)) {
+    for (const cookbook of kitchen.cookbooks) {
+      if (cookbook.recipeIds.includes(recipeId)) {
+        cookbook.recipeIds = cookbook.recipeIds.filter((id) => id !== recipeId);
+      }
+    }
+    kitchen.mealPlan = kitchen.mealPlan.filter((entry) => entry.recipeId !== recipeId);
+  }
+}
+
+function sharedRecipeForViewer(recipe, ownerName) {
+  const { shareToken, notes, history, userRating, cookCount, lastCookedAt, ...rest } = recipe;
+  return { ...rest, readOnly: true, sharedBy: ownerName };
+}
+
 function sanitizeRecipePayload(body, existing = null) {
   const title = cleanString(body.title, 160);
   if (!title) throw new ApiError(400, 'Give the recipe a title.');
@@ -259,6 +320,7 @@ function sanitizeRecipePayload(body, existing = null) {
     userRating: existing?.userRating ?? 0,
     shareToken: existing?.shareToken ?? null,
     notes: existing?.notes || '',
+    private: body.private === undefined ? Boolean(existing?.private) : Boolean(body.private),
     cookCount: existing?.cookCount || 0,
     lastCookedAt: existing?.lastCookedAt || null,
     history: existing?.history || [],
@@ -424,11 +486,12 @@ app.get('/api/share/:token', (req, res) => {
 
 app.get('/api/share/cookbook/:token', (req, res) => {
   const db = getDb();
-  for (const kitchen of Object.values(db.kitchens)) {
+  for (const [ownerId, kitchen] of Object.entries(db.kitchens)) {
     const cookbook = kitchen.cookbooks.find((c) => c.shareToken && c.shareToken === req.params.token);
     if (!cookbook) continue;
+    const visible = visibleRecipesMap(db, ownerId, kitchen);
     const recipes = cookbook.recipeIds
-      .map((id) => kitchen.recipes.find((r) => r.id === id))
+      .map((id) => visible.get(id))
       .filter(Boolean)
       .map(publicRecipe);
     return res.json({
@@ -447,14 +510,15 @@ app.get('/api/share/cookbook/:token', (req, res) => {
 
 app.get('/api/share/plan/:token', (req, res) => {
   const db = getDb();
-  for (const kitchen of Object.values(db.kitchens)) {
+  for (const [ownerId, kitchen] of Object.entries(db.kitchens)) {
     const share = (kitchen.planShares || []).find((s) => s.token === req.params.token);
     if (!share) continue;
+    const visible = visibleRecipesMap(db, ownerId, kitchen);
     const entries = kitchen.mealPlan
       .filter((entry) => entry.date >= share.start && entry.date <= share.end)
       .sort((a, b) => a.date.localeCompare(b.date) || MEALS.indexOf(a.meal) - MEALS.indexOf(b.meal))
       .map((entry) => {
-        const recipe = kitchen.recipes.find((r) => r.id === entry.recipeId);
+        const recipe = visible.get(entry.recipeId);
         if (!recipe) return null;
         return { date: entry.date, meal: entry.meal, servings: entry.servings, recipe: publicRecipe(recipe) };
       })
@@ -484,9 +548,14 @@ app.use('/api', (req, res, next) => {
 
 function stateFor(req) {
   const kitchen = req.kitchen;
+  const db = getDb();
+  const own = kitchen.recipes.map((recipe) => ({ ...recipe, readOnly: false, sharedBy: null }));
+  const shared = sharedRecipesForViewer(db, req.user.id, kitchen).map(({ recipe, ownerName }) =>
+    sharedRecipeForViewer(recipe, ownerName)
+  );
   return {
     user: publicUser(req.user),
-    recipes: kitchen.recipes,
+    recipes: [...own, ...shared],
     cookbooks: kitchen.cookbooks,
     shopping: kitchen.shopping,
     mealPlan: kitchen.mealPlan,
@@ -553,6 +622,7 @@ app.delete('/api/users/:id', requireAdmin, (req, res) => {
   const target = db.users.find((user) => user.id === req.params.id);
   if (!target) throw new ApiError(404, 'That person no longer has an account.');
   db.users = db.users.filter((user) => user.id !== target.id);
+  for (const recipe of db.kitchens[target.id]?.recipes || []) cleanupRecipeReferences(db, recipe.id);
   delete db.kitchens[target.id];
   deleteUserSessions(db, target.id);
   saveStore();
@@ -686,7 +756,7 @@ app.post('/api/recipes', (req, res) => {
 
 app.put('/api/recipes/:id', (req, res) => {
   const kitchen = req.kitchen;
-  const existing = findRecipeOr404(kitchen, req.params.id);
+  const existing = findOwnRecipeOr404(getDb(), req, req.params.id);
   const recipe = sanitizeRecipePayload(req.body || {}, existing);
   recipe.shareToken = existing.shareToken;
   recipe.userRating = existing.userRating;
@@ -703,19 +773,27 @@ app.put('/api/recipes/:id', (req, res) => {
 
 app.delete('/api/recipes/:id', (req, res) => {
   const kitchen = req.kitchen;
-  const index = kitchen.recipes.findIndex((r) => r.id === req.params.id);
-  if (index === -1) throw new ApiError(404, 'Recipe not found.');
-  kitchen.recipes.splice(index, 1);
-  for (const cookbook of kitchen.cookbooks) {
-    cookbook.recipeIds = cookbook.recipeIds.filter((id) => id !== req.params.id);
-  }
-  kitchen.mealPlan = kitchen.mealPlan.filter((entry) => entry.recipeId !== req.params.id);
+  const db = getDb();
+  const existing = findOwnRecipeOr404(db, req, req.params.id);
+  kitchen.recipes = kitchen.recipes.filter((r) => r.id !== existing.id);
+  cleanupRecipeReferences(db, existing.id);
   saveStore();
   res.json({ ok: true });
 });
 
+app.patch('/api/recipes/:id/visibility', (req, res) => {
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
+  if (typeof req.body?.private !== 'boolean') {
+    throw new ApiError(400, 'Choose whether the recipe is private or shared.');
+  }
+  recipe.private = req.body.private;
+  recipe.updatedAt = new Date().toISOString();
+  saveStore();
+  res.json({ recipe });
+});
+
 app.post('/api/recipes/:id/rate', (req, res) => {
-  const recipe = findRecipeOr404(req.kitchen, req.params.id);
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
   const rating = Number(req.body?.rating);
   if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
     throw new ApiError(400, 'Choose a rating from 1 to 5 stars.');
@@ -733,7 +811,7 @@ app.post('/api/recipes/:id/rate', (req, res) => {
 });
 
 app.post('/api/recipes/:id/share', (req, res) => {
-  const recipe = findRecipeOr404(req.kitchen, req.params.id);
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
   if (!recipe.shareToken) {
     recipe.shareToken = crypto.randomBytes(9).toString('base64url');
     saveStore();
@@ -742,14 +820,14 @@ app.post('/api/recipes/:id/share', (req, res) => {
 });
 
 app.put('/api/recipes/:id/notes', (req, res) => {
-  const recipe = findRecipeOr404(req.kitchen, req.params.id);
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
   recipe.notes = cleanString(req.body?.notes, 4000);
   saveStore();
   res.json({ recipe });
 });
 
 app.post('/api/recipes/:id/cooked', (req, res) => {
-  const recipe = findRecipeOr404(req.kitchen, req.params.id);
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
   let cookedAt = new Date().toISOString();
   if (req.body?.date && isValidDateKey(req.body.date)) {
     cookedAt = new Date(`${req.body.date}T12:00:00`).toISOString();
@@ -767,7 +845,7 @@ app.post('/api/recipes/:id/cooked', (req, res) => {
 });
 
 app.delete('/api/recipes/:id/history/:entryId', (req, res) => {
-  const recipe = findRecipeOr404(req.kitchen, req.params.id);
+  const recipe = findOwnRecipeOr404(getDb(), req, req.params.id);
   recipe.history = (recipe.history || []).filter((entry) => entry.id !== req.params.entryId);
   saveStore();
   res.json({ recipe });
@@ -777,7 +855,7 @@ app.delete('/api/recipes/:id/history/:entryId', (req, res) => {
 
 app.post('/api/cookbooks', (req, res) => {
   const kitchen = req.kitchen;
-  const cookbook = sanitizeCookbookPayload(req.body || {}, null, new Set(kitchen.recipes.map((r) => r.id)));
+  const cookbook = sanitizeCookbookPayload(req.body || {}, null, new Set(visibleRecipesMap(getDb(), req.user.id, kitchen).keys()));
   kitchen.cookbooks.unshift(cookbook);
   saveStore();
   res.status(201).json({ cookbook });
@@ -789,7 +867,7 @@ app.put('/api/cookbooks/:id', (req, res) => {
   const updated = sanitizeCookbookPayload(
     { ...req.body, recipeIds: req.body?.recipeIds ?? existing.recipeIds },
     existing,
-    new Set(kitchen.recipes.map((r) => r.id))
+    new Set(visibleRecipesMap(getDb(), req.user.id, kitchen).keys())
   );
   kitchen.cookbooks[kitchen.cookbooks.findIndex((c) => c.id === existing.id)] = updated;
   saveStore();
@@ -808,7 +886,7 @@ app.delete('/api/cookbooks/:id', (req, res) => {
 app.post('/api/cookbooks/:id/recipes', (req, res) => {
   const kitchen = req.kitchen;
   const cookbook = findCookbookOr404(kitchen, req.params.id);
-  const recipe = findRecipeOr404(kitchen, req.body?.recipeId);
+  const { recipe } = findVisibleRecipeOr404(getDb(), req.user.id, kitchen, req.body?.recipeId);
   if (!cookbook.recipeIds.includes(recipe.id)) cookbook.recipeIds.push(recipe.id);
   cookbook.updatedAt = new Date().toISOString();
   saveStore();
@@ -1041,7 +1119,7 @@ function addRecipeToShopping(kitchen, recipe, servings) {
 
 app.post('/api/shopping/from-recipe', (req, res) => {
   const kitchen = req.kitchen;
-  const recipe = findRecipeOr404(kitchen, req.body?.recipeId);
+  const { recipe } = findVisibleRecipeOr404(getDb(), req.user.id, kitchen, req.body?.recipeId);
   const servings = Number(req.body?.servings);
   if (!Number.isFinite(servings) || servings <= 0 || servings > 500) {
     throw new ApiError(400, 'Choose a valid number of servings.');
@@ -1145,7 +1223,7 @@ app.post('/api/meal-plan', (req, res) => {
   const meal = String(req.body?.meal || '');
   if (!isValidDateKey(date)) throw new ApiError(400, 'Choose a valid day for this meal.');
   if (!MEALS.includes(meal)) throw new ApiError(400, 'Choose breakfast, lunch or dinner.');
-  const recipe = findRecipeOr404(kitchen, req.body?.recipeId);
+  const { recipe } = findVisibleRecipeOr404(getDb(), req.user.id, kitchen, req.body?.recipeId);
   let servings = Math.round(Number(req.body?.servings) || recipe.baseServings);
   servings = Math.min(500, Math.max(1, servings));
   const entry = {
@@ -1176,7 +1254,7 @@ app.patch('/api/meal-plan/:id', (req, res) => {
     entry.meal = req.body.meal;
   }
   if (req.body?.recipeId !== undefined) {
-    const recipe = findRecipeOr404(kitchen, req.body.recipeId);
+    const { recipe } = findVisibleRecipeOr404(getDb(), req.user.id, kitchen, req.body.recipeId);
     entry.recipeId = recipe.id;
   }
   if (req.body?.servings !== undefined) {
@@ -1195,12 +1273,13 @@ app.post('/api/meal-plan/:id/cooked', (req, res) => {
   const kitchen = req.kitchen;
   const entry = kitchen.mealPlan.find((item) => item.id === req.params.id);
   if (!entry) throw new ApiError(404, 'Meal plan entry not found.');
-  const recipe = findRecipeOr404(kitchen, entry.recipeId);
+  const { recipe, owned } = findVisibleRecipeOr404(getDb(), req.user.id, kitchen, entry.recipeId);
   entry.leftoverServings = parseLeftoverServings(req.body?.leftoverServings, entry.leftoverServings || 0);
   let historyEntry = null;
   if (!entry.cookedAt) {
     entry.cookedAt = new Date().toISOString();
-    historyEntry = addCookedHistory(recipe, req.body?.note || 'Cooked from meal plan');
+    // A shared recipe keeps its cooking history with its owner.
+    if (owned) historyEntry = addCookedHistory(recipe, req.body?.note || 'Cooked from meal plan');
   }
   saveStore();
   res.json({ entry, mealPlan: kitchen.mealPlan, recipe, historyEntry });
@@ -1226,6 +1305,7 @@ app.post('/api/meal-plan/to-shopping', (req, res) => {
     if (end && entry.date > end) return false;
     return true;
   });
+  const visible = visibleRecipesMap(getDb(), req.user.id, kitchen);
   let addedLines = 0;
   let newItems = 0;
   let entriesAdded = 0;
@@ -1235,7 +1315,7 @@ app.post('/api/meal-plan/to-shopping', (req, res) => {
       skippedCooked += 1;
       continue;
     }
-    const recipe = kitchen.recipes.find((item) => item.id === entry.recipeId);
+    const recipe = visible.get(entry.recipeId);
     if (!recipe) continue;
     const result = addRecipeToShopping(kitchen, recipe, entry.servings);
     addedLines += result.addedLines;
@@ -1332,7 +1412,11 @@ app.post('/api/import/transcribe', asyncRoute(async (req, res) => {
 app.get(
   '/api/find',
   asyncRoute(async (req, res) => {
-    res.json(await findWebRecipes(req.query, req.kitchen));
+    const kitchen = {
+      ...req.kitchen,
+      recipes: visibleRecipeList(getDb(), req.user.id, req.kitchen)
+    };
+    res.json(await findWebRecipes(req.query, kitchen));
   })
 );
 

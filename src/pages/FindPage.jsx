@@ -28,7 +28,8 @@ import {
   FIND_OCCASIONS,
   FIND_SERVINGS,
   FIND_EFFORT,
-  FIND_IDEAS
+  FIND_IDEAS,
+  FIND_SITES
 } from '../../shared/webSearchOptions.js';
 
 const EMPTY_FORM = {
@@ -158,7 +159,7 @@ const SEARCH_WAYS = [
   ['By cooking method', 'One pan, sheet pan, slow cooker, air fryer, no cook.'],
   ['By time or effort', '20 minutes or less, easy, or a weekend project.'],
   ['By occasion or servings', 'Weeknight, brunch, meal prep, for two or a crowd.'],
-  ['From one website', 'Search only bbcgoodfood.com or your favourite blog.'],
+  ['From one website', 'Type “allrecipes” or “bbc good food”. Or tap a recipe website below the search box.'],
   ['More like a saved recipe', 'Pick one from your kitchen to find close matches.']
 ];
 
@@ -236,11 +237,6 @@ export default function FindPage() {
       setFormError('Add a dish name, an ingredient, or pick a choice first. You can also tap a quick idea.');
       return;
     }
-    const site = params.get('site') || '';
-    if (site && !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(site)) {
-      setFormError('Enter a website like bbcgoodfood.com. Do not add spaces or a page path.');
-      return;
-    }
     if (nextForm.similar && !data.recipes.some((recipe) => recipe.id === nextForm.similar)) {
       setFormError('That saved recipe is not in your kitchen any more. Pick another one, or clear “More like a saved recipe”.');
       return;
@@ -314,6 +310,13 @@ export default function FindPage() {
       next.include = names.slice(0, 8).join(', ');
       if (names.length > 8) notify('Added the first 8 open shopping items to the ingredients list.');
     }
+    setForm(next);
+    runForm(next);
+  };
+
+  const browseSite = (site) => {
+    if (searchLoading) return;
+    const next = { ...EMPTY_FORM, site: site.value };
     setForm(next);
     runForm(next);
   };
@@ -414,7 +417,7 @@ export default function FindPage() {
             <input
               value={form.q}
               onChange={(event) => setField('q', event.target.value)}
-              placeholder="Try “chicken curry”, “use up spinach” or “lasagne”…"
+              placeholder="Try “chicken curry”, “allrecipes” or “lasagne”…"
               maxLength={120}
               autoComplete="off"
             />
@@ -444,6 +447,24 @@ export default function FindPage() {
               disabled={searchLoading}
             >
               {idea.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="find-ideas find-sites" role="group" aria-label="Recipe websites">
+          <span className="find-ideas-label">
+            <Globe size={14} aria-hidden="true" />
+            Recipe websites
+          </span>
+          {FIND_SITES.map((site) => (
+            <button
+              key={site.value}
+              type="button"
+              className={`filter-pill find-idea ${form.site === site.value ? 'is-active' : ''}`}
+              onClick={() => browseSite(site)}
+              disabled={searchLoading}
+            >
+              {site.label}
             </button>
           ))}
         </div>
@@ -544,7 +565,7 @@ export default function FindPage() {
                 className="input"
                 value={form.site}
                 onChange={(event) => setField('site', event.target.value)}
-                placeholder="bbcgoodfood.com"
+                placeholder="Allrecipes or bbcgoodfood.com"
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={120}
@@ -711,7 +732,8 @@ export default function FindPage() {
                     Search used: <code>{response.query}</code>
                   </p>
                   <p className="find-provider-note">
-                    Search source: {response.provider}. Web results change often. Check each recipe before you save it.
+                    Search source: {response.provider}.
+                    {response.site ? ` Showing recipes from ${response.site}.` : ''} Web results change often. Check each recipe before you save it.
                     {response.similarTo ? ` Looking for recipes like “${response.similarTo.title}”.` : ''}
                   </p>
                 </div>

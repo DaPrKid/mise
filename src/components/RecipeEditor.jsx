@@ -53,6 +53,7 @@ function toInitialForm(initial) {
     cookTime: initial?.cookTime ?? 20,
     baseServings: initial?.baseServings ?? 4,
     difficulty: initial?.difficulty || 'Easy',
+    private: Boolean(initial?.private),
     ingredients:
       initial?.ingredients?.length > 0
         ? initial.ingredients.map((item) => ({
@@ -186,6 +187,7 @@ export default function RecipeEditor({
       cookTime: Number(form.cookTime) || 0,
       baseServings: Math.max(1, Math.round(Number(form.baseServings) || 4)),
       difficulty: form.difficulty,
+      private: Boolean(form.private),
       ingredients,
       steps,
       equipment: form.equipment
@@ -271,6 +273,17 @@ export default function RecipeEditor({
                 placeholder="What makes this recipe worth cooking?"
                 maxLength={900}
               />
+            </label>
+            <label className="private-toggle">
+              <input
+                type="checkbox"
+                checked={Boolean(form.private)}
+                onChange={(event) => updateField('private', event.target.checked)}
+              />
+              <span>
+                <strong>Keep this recipe private</strong>
+                <span>Only you can see it. Leave it unchecked to show it to everyone on this server.</span>
+              </span>
             </label>
             <div className="field">
               <span className="field-label">Meal</span>

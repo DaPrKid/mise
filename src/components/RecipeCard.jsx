@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Clock, Star, Users } from 'lucide-react';
+import { Clock, Lock, Star, Users } from 'lucide-react';
 import Stars from './Stars.jsx';
 import {
   CATEGORY_META,
@@ -45,6 +45,17 @@ export default function RecipeCard({ recipe, action = null, compact = false }) {
         <Link to={`/recipes/${recipe.id}`} className="recipe-card-title">
           <h3>{recipe.title}</h3>
         </Link>
+        {recipe.readOnly ? (
+          <span className="share-tag">
+            <Users size={12} aria-hidden="true" />
+            Shared by {recipe.sharedBy}
+          </span>
+        ) : recipe.private ? (
+          <span className="share-tag is-private">
+            <Lock size={12} aria-hidden="true" />
+            Private
+          </span>
+        ) : null}
         <div className="recipe-card-meta">
           <span>
             <Clock size={14} aria-hidden="true" />
