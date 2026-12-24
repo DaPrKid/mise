@@ -1,6 +1,7 @@
 // Web recipe finder: turns a set of choices into a web search, then cleans and ranks the hits.
 // Search providers: optional API keys (Brave, Serper, Tavily), then SearXNG (no key), then Bing.
 import * as cheerio from 'cheerio';
+import { gunzipSync } from 'node:zlib';
 import { normalizeText, singularize, tokenizeQuery } from '../shared/recipeSearch.js';
 import {
   FIND_MEALS,
@@ -746,6 +747,234 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
   return chosen.map((candidate) => candidate.data);
 }
 
+/* ---------------------------- Browse one website --------------------------- */
+
+const SITEMAP_TTL_MS = 10 * 60 * 1000;
+const SITEMAP_MAX_FILES = 10;
+const SITEMAP_MAX_URLS = 8000;
+const SITE_PAGE_SIZE = 48;
+const siteSitemapCache = new Map();
+
+function decodeXmlText(value) {
+  return String(value || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#0?39;|&apos;/g, "'");
+}
+
+function sitemapLocs(xml) {
+  const locs = [];
+  for (const match of String(xml || '').matchAll(/<loc>\s*([\s\S]*?)\s*<\/loc>/gi)) {
+    const loc = decodeXmlText(match[1]).trim();
+    if (loc) locs.push(loc);
+  }
+  return locs;
+}
+
+function looksLikeSitemapIndex(xml, locs) {
+  if (/<sitemapindex\b/i.test(xml)) return true;
+  return locs.length > 0 && locs.every((loc) => /\.xml(\.gz)?(\?|$)/i.test(loc));
+}
+
+const SKIP_SITEMAP_FILE = /(^|[/_.-])(page|category|categories|author|authors|tag|post_tag|news|google-news|video|videos|editorial|editoriallist|attachment|product|products|shop|store|story|stories|web-story|giveaway|event|review|reviews|user|users)([-_.]|$)/i;
+
+function sitemapChildRank(url) {
+  const lower = String(url).toLowerCase();
+  if (/recipe/.test(lower)) return 0;
+  if (/post|article|blog|entry/.test(lower)) return 1;
+  return 2;
+}
+
+async function fetchSitemapText(url, timeoutMs = 8000) {
+  try {
+    const res = await safeFetch(url, { headers: { Accept: 'application/xml,text/xml,text/plain,*/*' } }, timeoutMs);
+    if (!res.ok) return '';
+    const raw = Buffer.from(await res.arrayBuffer());
+    if (raw.length < 8 || raw.length > 8 * 1024 * 1024) return '';
+    const buffer = raw[0] === 0x1f && raw[1] === 0x8b ? gunzipSync(raw) : raw;
+    return buffer.toString('utf8');
+  } catch {
+    return '';
+  }
+}
+
+// Reads the website's own sitemap (the page list it gives search engines). Returns [] when the site has none we can read.
+async function siteSitemapUrls(host) {
+  const key = host.toLowerCase();
+  const cached = siteSitemapCache.get(key);
+  const now = Date.now();
+  if (cached && now - cached.time < SITEMAP_TTL_MS) return cached.urls;
+  if (cached) siteSitemapCache.delete(key);
+
+  const origin = `https://${host}`;
+  let seeds = [];
+  try {
+    const robots = await safeFetch(`${origin}/robots.txt`, { headers: { Accept: 'text/plain,*/*' } }, 6000);
+    if (robots.ok) {
+      const text = await robots.text();
+      seeds = [...text.matchAll(/^\s*sitemap:\s*(\S+)/gim)]
+        .map((match) => match[1].trim())
+        .filter((url) => /^https?:\/\//i.test(url));
+    }
+  } catch {
+    // Try the common sitemap paths below.
+  }
+  seeds = [...new Set(seeds)];
+  const preferred = seeds.filter((url) => !SKIP_SITEMAP_FILE.test(url));
+  if (preferred.length) seeds = preferred;
+  if (!seeds.length) {
+    for (const pathName of ['/sitemap_index.xml', '/sitemap.xml', '/wp-sitemap.xml', '/sitemap-index.xml']) {
+      const text = await fetchSitemapText(`${origin}${pathName}`, 7000);
+      if (text && /<loc\b/i.test(text)) {
+        seeds = [`${origin}${pathName}`];
+        break;
+      }
+    }
+  }
+
+  const pageUrls = [];
+  const seenPages = new Set();
+  const seenSitemaps = new Set();
+  const addPageUrls = (locs) => {
+    for (const loc of locs) {
+      if (pageUrls.length >= SITEMAP_MAX_URLS) return;
+      const canonical = canonicalUrl(loc);
+      if (!canonical) continue;
+      let parsed;
+      try {
+        parsed = new URL(canonical);
+      } catch {
+        continue;
+      }
+      const h = parsed.hostname.toLowerCase();
+      if (h !== host && h !== `www.${host}` && !h.endsWith(`.${host}`)) continue;
+      if (seenPages.has(canonical)) continue;
+      seenPages.add(canonical);
+      pageUrls.push(canonical);
+    }
+  };
+
+  if (seeds.length) {
+    const firstWave = await Promise.all(seeds.slice(0, 4).map(async (url) => ({ url, text: await fetchSitemapText(url) })));
+    const children = [];
+    for (const { url, text } of firstWave) {
+      if (!text) continue;
+      const locs = sitemapLocs(text);
+      if (!locs.length) continue;
+      if (looksLikeSitemapIndex(text, locs)) {
+        for (const loc of locs) {
+          if (!/^https?:\/\//i.test(loc) || seenSitemaps.has(loc) || SKIP_SITEMAP_FILE.test(loc)) continue;
+          seenSitemaps.add(loc);
+          children.push(loc);
+        }
+      } else {
+        addPageUrls(locs);
+      }
+    }
+    children.sort((a, b) => sitemapChildRank(a) - sitemapChildRank(b));
+    const chosen = children.slice(0, SITEMAP_MAX_FILES);
+    const secondWave = await Promise.all(chosen.map(async (url) => fetchSitemapText(url)));
+    for (const text of secondWave) {
+      if (!text) continue;
+      const locs = sitemapLocs(text);
+      if (!locs.length || looksLikeSitemapIndex(text, locs)) continue;
+      addPageUrls(locs);
+    }
+  }
+
+  if (siteSitemapCache.size >= 12) {
+    const oldestKey = siteSitemapCache.keys().next().value;
+    siteSitemapCache.delete(oldestKey);
+  }
+  siteSitemapCache.set(key, { time: now, urls: pageUrls });
+  return pageUrls;
+}
+
+const NON_RECIPE_PATH = /(^|\/)(category|categories|tag|tags|author|authors|page|pages|feed|rss|search|about|about-us|contact|privacy|privacy-policy|terms|terms-of-service|disclosure|subscribe|newsletter|shop|store|cart|login|account|wp-[^/]*|amp)(\/|$)/i;
+
+function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page) {
+  const keywordTokens = tokenizeQuery(`${params.q || ''} ${similarRecipe?.title || ''}`);
+  const softTerms = selectedSoftTerms(params);
+  const savedByUrl = new Map();
+  for (const recipe of kitchen?.recipes || []) {
+    const canonical = canonicalUrl(recipe.sourceUrl || '');
+    if (canonical && !savedByUrl.has(canonical)) savedByUrl.set(canonical, recipe);
+  }
+
+  const candidates = [];
+  const seenTitles = new Set();
+  urls.forEach((url, index) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return;
+    }
+    const path = parsed.pathname.toLowerCase();
+    if (NON_PAGE_EXT.test(path) || JUNK_PATH.test(path) || NON_RECIPE_PATH.test(path)) return;
+    if (!path.split('/').filter(Boolean).length) return;
+    const title = titleFromUrl(url);
+    if (!title || /^(blog|home|recipes|news|about|contact|shop|store|privacy|terms)$/i.test(title)) return;
+    if (seenTitles.has(title.toLowerCase())) return;
+    seenTitles.add(title.toLowerCase());
+    const wordList = normalizeText(title)
+      .split(' ')
+      .filter(Boolean)
+      .map(singularize);
+    const wordSet = new Set(wordList);
+    if (!wordList.length) return;
+    if (params.exclude.some((term) => containsTerm(wordSet, term))) return;
+
+    let keywordHits = 0;
+    let allKeywords = true;
+    for (const token of keywordTokens) {
+      const base = singularize(token);
+      if (wordSet.has(base) || (base.length >= 4 && wordList.some((word) => word.length >= 5 && word.startsWith(base)))) {
+        keywordHits += 1;
+      } else {
+        allKeywords = false;
+      }
+    }
+    if (keywordTokens.length && !allKeywords) return;
+
+    const matchedIngredients = params.include.filter((term) => containsTerm(wordSet, term));
+    let softMatched = 0;
+    for (const term of softTerms) {
+      const words = termWords(term);
+      if (words.length && words.every((word) => wordSet.has(word))) softMatched += 1;
+    }
+    const recipePath = /\/recipes?\//.test(path);
+    const score = keywordHits * 2.5 + matchedIngredients.length * 3 + softMatched * 1.5 + (recipePath ? 3 : 0);
+    const saved = savedByUrl.get(url) || null;
+    candidates.push({
+      score,
+      index,
+      data: {
+        title,
+        url,
+        domain: displayDomain(parsed.hostname),
+        snippet: '',
+        matchedIngredients,
+        timeHint: '',
+        savedRecipeId: saved?.id || null,
+        savedRecipeTitle: saved?.title || ''
+      }
+    });
+  });
+
+  const browsing = keywordTokens.length === 0 && softTerms.length === 0 && params.include.length === 0;
+  // A plain site browse keeps the sitemap order (usually newest first). Searches with words rank by match.
+  const ordered = browsing ? candidates : [...candidates].sort((a, b) => b.score - a.score || a.index - b.index);
+  const totalFound = ordered.length;
+  const start = (page - 1) * SITE_PAGE_SIZE;
+  return {
+    results: ordered.slice(start, start + SITE_PAGE_SIZE).map((candidate) => candidate.data),
+    totalFound
+  };
+}
+
 /* --------------------------------- Public --------------------------------- */
 
 export async function findWebRecipes(rawQuery, kitchen) {
@@ -762,15 +991,48 @@ export async function findWebRecipes(rawQuery, kitchen) {
     }
   }
 
+  const rawPage = rawQuery && typeof rawQuery === 'object' ? rawQuery.page : '';
+  const page = Math.max(1, Math.min(500, Number.parseInt(firstValue(rawPage), 10) || 1));
+
+  // A website search reads the site's own sitemap first, so one site gives many recipes, not only the few an engine shows.
+  if (params.site) {
+    try {
+      const urls = await siteSitemapUrls(params.site);
+      if (urls.length) {
+        const siteResult = sitemapBrowseResults(urls, params, similarRecipe, kitchen, page);
+        if (siteResult.totalFound > 0) {
+          return {
+            query: buildSearchQuery(params, similarRecipe),
+            provider: 'Website recipe list',
+            source: 'sitemap',
+            site: params.site,
+            results: siteResult.results,
+            total: siteResult.totalFound,
+            page,
+            pageSize: SITE_PAGE_SIZE,
+            hasMore: (page - 1) * SITE_PAGE_SIZE + siteResult.results.length < siteResult.totalFound,
+            similarTo: similarRecipe ? { id: similarRecipe.id, title: similarRecipe.title } : null
+          };
+        }
+      }
+    } catch (error) {
+      console.error('Site sitemap read failed:', error?.message || error);
+    }
+  }
+
   const query = buildSearchQuery(params, similarRecipe);
   const { items, provider } = await searchWeb(query);
   const results = rankResults(items, params, similarRecipe, kitchen);
   return {
     query,
     provider,
+    source: 'web',
     site: params.site || '',
     results,
     total: results.length,
+    page: 1,
+    pageSize: results.length,
+    hasMore: false,
     similarTo: similarRecipe ? { id: similarRecipe.id, title: similarRecipe.title } : null
   };
 }

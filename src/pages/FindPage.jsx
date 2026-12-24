@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import {
   ArrowUpRight,
@@ -159,7 +159,7 @@ const SEARCH_WAYS = [
   ['By cooking method', 'One pan, sheet pan, slow cooker, air fryer, no cook.'],
   ['By time or effort', '20 minutes or less, easy, or a weekend project.'],
   ['By occasion or servings', 'Weeknight, brunch, meal prep, for two or a crowd.'],
-  ['From one website', 'Type “allrecipes” or “bbc good food”. Or tap a recipe website below the search box.'],
+  ['From one website', 'Type a website name or address, like “allrecipes” or “thecookierookie.com”. We list the recipes from that site. Or tap a recipe website below the search box.'],
   ['More like a saved recipe', 'Pick one from your kitchen to find close matches.']
 ];
 
@@ -173,7 +173,11 @@ export default function FindPage() {
   const [response, setResponse] = useState(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
+  const [moreLoading, setMoreLoading] = useState(false);
+  const [moreError, setMoreError] = useState('');
   const [nonce, setNonce] = useState(0);
+  const queryRef = useRef(queryString);
+  queryRef.current = queryString;
   const [imported, setImported] = useState(null);
   const [importingUrl, setImportingUrl] = useState('');
   const [importError, setImportError] = useState(null);
@@ -189,6 +193,8 @@ export default function FindPage() {
   useEffect(() => {
     setImported(null);
     setImportError(null);
+    setMoreLoading(false);
+    setMoreError('');
     if (!queryString) {
       setResponse(null);
       setSearchLoading(false);
@@ -319,6 +325,32 @@ export default function FindPage() {
     const next = { ...EMPTY_FORM, site: site.value };
     setForm(next);
     runForm(next);
+  };
+
+  const loadMore = async () => {
+    if (!response || moreLoading || !response.hasMore) return;
+    const requested = queryString;
+    const nextPage = (response.page || 1) + 1;
+    const params = new URLSearchParams(queryString);
+    params.set('page', String(nextPage));
+    setMoreLoading(true);
+    setMoreError('');
+    try {
+      const result = await api.findWeb(params.toString());
+      if (queryRef.current !== requested) return;
+      setResponse((previous) => {
+        if (!previous) return result;
+        const seen = new Set(previous.results.map((item) => item.url));
+        const extra = result.results.filter((item) => !seen.has(item.url));
+        return { ...result, results: [...previous.results, ...extra], page: result.page || nextPage };
+      });
+    } catch (error) {
+      if (queryRef.current === requested) {
+        setMoreError(error.message || 'We could not load more recipes just now. Please try again.');
+      }
+    } finally {
+      if (queryRef.current === requested) setMoreLoading(false);
+    }
   };
 
   const handleImport = async (item) => {
@@ -726,14 +758,21 @@ export default function FindPage() {
                   <h2>
                     {response.total === 0
                       ? 'No recipes found'
-                      : `${response.total} ${response.total === 1 ? 'recipe' : 'recipes'} from the web`}
+                      : `${response.total.toLocaleString()} ${response.total === 1 ? 'recipe' : 'recipes'} ${response.source === 'sitemap' ? `from ${response.site}` : 'from the web'}`}
                   </h2>
-                  <p className="find-query-line">
-                    Search used: <code>{response.query}</code>
-                  </p>
+                  {response.source === 'sitemap' ? (
+                    <p className="find-query-line">
+                      Site list: <code>{response.site}</code>
+                    </p>
+                  ) : (
+                    <p className="find-query-line">
+                      Search used: <code>{response.query}</code>
+                    </p>
+                  )}
                   <p className="find-provider-note">
-                    Search source: {response.provider}.
-                    {response.site ? ` Showing recipes from ${response.site}.` : ''} Web results change often. Check each recipe before you save it.
+                    {response.source === 'sitemap'
+                      ? `List source: the website's public sitemap (the page list it gives search engines). Check each recipe before you save it.`
+                      : `Search source: ${response.provider}.${response.site ? ` Showing recipes from ${response.site}.` : ''} Web results change often. Check each recipe before you save it.`}
                     {response.similarTo ? ` Looking for recipes like “${response.similarTo.title}”.` : ''}
                   </p>
                 </div>
@@ -775,7 +814,9 @@ export default function FindPage() {
                             <a href={item.url} target="_blank" rel="noopener noreferrer">{item.title}</a>
                           </h3>
                           <p className="find-result-snippet">
-                            {item.snippet || 'The search engine did not show a summary. Import the recipe to see its details.'}
+                            {item.snippet || (response.source === 'sitemap'
+                              ? 'No summary yet. Import the recipe to read the ingredients and steps.'
+                              : 'The search engine did not show a summary. Import the recipe to see its details.')}
                           </p>
                           {item.matchedIngredients.length > 0 || item.timeHint ? (
                             <div className="find-result-tags">
@@ -848,6 +889,29 @@ export default function FindPage() {
                   })}
                 </ol>
               )}
+
+              {response.hasMore ? (
+                <div className="find-more">
+                  <span className="field-hint">
+                    Showing {response.results.length.toLocaleString()} of {response.total.toLocaleString()} recipes.
+                  </span>
+                  <button type="button" className="btn btn-soft" onClick={loadMore} disabled={moreLoading}>
+                    {moreLoading ? (
+                      <>
+                        <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                        Loading…
+                      </>
+                    ) : (
+                      'Show more recipes'
+                    )}
+                  </button>
+                  {moreError ? (
+                    <p className="find-more-error" role="alert">
+                      {moreError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
 
               <div className="find-foot-note">
                 <Info size={15} aria-hidden="true" />

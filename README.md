@@ -12,7 +12,7 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 - Private accounts with optional two-factor sign-in. Share a recipe, cookbook or meal plan with a link.
 - Admin and user roles. The admin creates and removes people, and each person gets their own kitchen.
 - Shared recipes. Recipes you add show for everyone on the server. Tick **Keep this recipe private** in the editor to hide one, or change it on the recipe page. Other people can cook a shared recipe, plan it and add it to their lists. Only the owner can edit or remove it.
-- Find recipes by website. Type a site name like `allrecipes` or `bbc good food` in the search box, or tap a recipe website chip. You can also type a dish and a site, like `allrecipes chicken`.
+- Find recipes by website. Type a site name like `allrecipes`, `bbc good food` or `thecookierookie.com` in the search box, or tap a recipe website chip. Mise reads the site's public sitemap (the page list it gives search engines) and lists the recipes from that site in pages of 48, with a “Show more recipes” button. Add a dish to narrow the list, like `thecookierookie.com chicken`. If a site has no readable sitemap, mise falls back to a web search.
 - Install it on a phone as an app. Saved recipes and the last state work offline for reading.
 
 ## Run with Docker
