@@ -1,5 +1,8 @@
 import * as cheerio from 'cheerio';
+import fs from 'node:fs';
+import path from 'node:path';
 import { readTextFromImage } from './ocr.js';
+import { getUploadsDir } from './store.js';
 import {
   parseRecipeText,
   parseIngredientLine,
@@ -528,8 +531,252 @@ function extractRecipeCard($, pageUrl) {
   return draft;
 }
 
+/* --------------------------------- Instagram ------------------------------- */
+
+function isInstagramHost(url) {
+  const host = url.hostname.replace(/^www\./, '').toLowerCase();
+  return host === 'instagram.com' || host.endsWith('.instagram.com') || host === 'instagr.am' || host.endsWith('.instagr.am');
+}
+
+function instagramTarget(url) {
+  const match = url.pathname.match(/\/(p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
+  if (!match) return null;
+  return { kind: match[1] === 'reels' ? 'reel' : match[1], code: match[2] };
+}
+
+const INSTAGRAM_HEADERS = {
+  'User-Agent': BROWSER_HEADERS['User-Agent'],
+  'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  'Accept-Language': 'en-US,en;q=0.9',
+  Referer: 'https://www.instagram.com/'
+};
+
+// Instagram sends the full caption and photo to link-preview readers. This works on servers that Instagram blocks for normal browsers.
+const INSTAGRAM_LINK_PREVIEW_HEADERS = {
+  'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+  Accept: 'text/html,*/*'
+};
+
+function looksLikeInstagramEmbed(html) {
+  return /class="Caption"|CaptionUsername|EmbeddedMediaImage/.test(String(html || ''));
+}
+
+function instagramImageUrl(raw) {
+  let image = String(raw || '').trim();
+  if (image.startsWith('//')) image = `https:${image}`;
+  return image;
+}
+
+function parseInstagramEmbed(html) {
+  const $ = cheerio.load(html);
+  const username = $('.CaptionUsername').first().text().trim() || $('.UsernameText').first().text().trim();
+  let caption = '';
+  const capEl = $('.Caption').first();
+  if (capEl.length) {
+    const clone = capEl.clone();
+    clone.find('.CaptionUsername').remove();
+    caption = clone.text().replace(/\u00a0/g, ' ');
+  }
+  caption = caption.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  const image = $('.EmbeddedMediaImage').first().attr('src') || $('meta[property="og:image"]').attr('content') || '';
+  return { username, caption, image: instagramImageUrl(image) };
+}
+
+// Reads the caption and photo from the page link-preview tags: og:title is `<name> on Instagram: "<caption>"`.
+function parseInstagramMeta(html) {
+  const $ = cheerio.load(html);
+  const title = $('meta[property="og:title"]').attr('content') || '';
+  const desc = $('meta[property="og:description"]').attr('content') || '';
+  const image = $('meta[property="og:image"]').attr('content') || '';
+  const ogUrl = $('meta[property="og:url"]').attr('content') || '';
+  let username = (String(html).match(/"username":"([A-Za-z0-9._]+)"/) || [])[1] || '';
+  if (!username && ogUrl) {
+    const match = ogUrl.match(/instagram\.com\/([A-Za-z0-9._]+)\//);
+    if (match && !['p', 'reel', 'reels', 'tv'].includes(match[1])) username = match[1];
+  }
+  let caption = '';
+  const titleMatch = title.match(/ on Instagram:\s*"([\s\S]*)"\s*$/);
+  if (titleMatch) caption = titleMatch[1];
+  if (!caption) {
+    const descMatch = desc.match(/:\s*"([\s\S]*)"\.?\s*$/);
+    if (descMatch) caption = descMatch[1];
+  }
+  caption = caption.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { username, caption, image: instagramImageUrl(image) };
+}
+
+// Reads the public embed page for one post or reel. Falls back to the public post page read as a link preview.
+async function readInstagramPost(kind, code) {
+  const embedLinks = [];
+  for (const k of [kind, 'p']) {
+    const url = `https://www.instagram.com/${k}/${code}/embed/captioned/`;
+    if (!embedLinks.includes(url)) embedLinks.push(url);
+  }
+  for (const url of embedLinks) {
+    try {
+      const res = await fetch(url, { redirect: 'follow', headers: INSTAGRAM_HEADERS, signal: AbortSignal.timeout(8000) });
+      if (!res.ok || /\/accounts\/login/.test(res.url || '')) continue;
+      const html = await res.text();
+      if (!looksLikeInstagramEmbed(html)) continue;
+      const parsed = parseInstagramEmbed(html);
+      if (parsed.caption || parsed.image) return parsed;
+    } catch {
+      // Try the next form of the embed link.
+    }
+  }
+  const pageLinks = [];
+  for (const k of [kind, 'p']) {
+    const url = `https://www.instagram.com/${k}/${code}/`;
+    if (!pageLinks.includes(url)) pageLinks.push(url);
+  }
+  for (const url of pageLinks) {
+    try {
+      const res = await fetch(url, { redirect: 'follow', headers: INSTAGRAM_LINK_PREVIEW_HEADERS, signal: AbortSignal.timeout(9000) });
+      if (!res.ok || /\/accounts\/login/.test(res.url || '')) continue;
+      const html = await res.text();
+      const parsed = parseInstagramMeta(html);
+      if (parsed.caption || parsed.image) return parsed;
+    } catch {
+      // Try the next link form.
+    }
+  }
+  return null;
+}
+
+const IMAGE_MIME_EXT = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif'
+};
+
+// Copies the post photo into uploads, because Instagram image links stop working after a short time.
+async function saveInstagramImage(imageUrl, code) {
+  if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) return '';
+  try {
+    const res = await fetch(imageUrl, {
+      headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'], Accept: 'image/*,*/*;q=0.8' },
+      signal: AbortSignal.timeout(12000)
+    });
+    if (!res.ok) return imageUrl;
+    const ext = IMAGE_MIME_EXT[String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()];
+    if (!ext) return imageUrl;
+    const buffer = Buffer.from(await res.arrayBuffer());
+    if (buffer.length < 80 || buffer.length > 6 * 1024 * 1024) return imageUrl;
+    fs.mkdirSync(getUploadsDir(), { recursive: true });
+    const safeCode = String(code || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'post';
+    const filename = `ig-${safeCode}-${Date.now()}.${ext}`;
+    fs.writeFileSync(path.join(getUploadsDir(), filename), buffer);
+    return `/uploads/${filename}`;
+  } catch {
+    return imageUrl;
+  }
+}
+
+export async function importFromInstagram(rawUrl, captionInput = '') {
+  const url = validateHttpUrl(rawUrl);
+  const extraText = String(captionInput || '').trim();
+  const target = instagramTarget(url);
+  if (!target) {
+    throw new ImportError(
+      'Use a link to one public Instagram post or reel, like instagram.com/p/… or instagram.com/reel/….'
+    );
+  }
+  const { kind, code } = target;
+  const post = await readInstagramPost(kind, code);
+  let username = '';
+  let caption = '';
+  let image = '';
+  if (post) {
+    username = post.username;
+    caption = post.caption;
+    image = await saveInstagramImage(post.image, code);
+  }
+  const readText = [extraText, caption].filter(Boolean).join('\n\n');
+  if (!readText) {
+    if (image) {
+      throw new ImportError(
+        'This Instagram post has no caption we can read. It may be private, or it may have no caption. Copy the caption and paste it on the Paste text tab, or add the link on the Video tab and paste the caption in the box.',
+        422
+      );
+    }
+    throw new ImportError(
+      'We could not read this Instagram post. It may be private, deleted, or Instagram is blocking the request. Copy the caption and paste it on the Paste text tab, or add the link on the Video tab and paste the caption in the box.',
+      422
+    );
+  }
+
+  const draft = parseRecipeText(readText);
+  // Captions often start with a call to action, so skip those lines when picking a title.
+  const titleCandidates = (caption || extraText)
+    .split('\n')
+    .map((line) =>
+      line
+        .replace(/[#*_`~|]+/g, ' ')
+        .replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .replace(/^[-–—•·\s]+|[-–—•·\s]+$/g, '')
+    )
+    .filter((line) =>
+      line.length >= 3 &&
+      line.length <= 90 &&
+      /[A-Za-z]{2}/.test(line) &&
+      !/^(?:full\s+|the\s+)?(?:written\s+)?(?:recipe|recipes|ingredients|method|steps|instructions|directions)\b/i.test(line) &&
+      !/^(?:follow|like|save|share|comment|tag|subscribe|check)\b/i.test(line) &&
+      !/https?:\/\//i.test(line) &&
+      !/^[\d\s\p{P}]+$/u.test(line)
+    );
+  const firstLine = titleCandidates[0] || '';
+  const cleanedTitle = (firstLine || `Recipe from Instagram${username ? ` · ${username}` : ''}`).slice(0, 160);
+  const ingredientText = draft.ingredients.map((item) => item.name || '').join(' ');
+  const total = (draft.prepTime || 0) + (draft.cookTime || 0);
+  const notice = !caption && extraText
+    ? 'We could not read the public Instagram page, so we used the caption you pasted. Check the details and make any edits before saving.'
+    : !draft.ingredients.length
+      ? `We read the Instagram caption${username ? ` from @${username}` : ''}, but could not find a clear ingredient list. Add or edit the ingredients below before saving.`
+      : `Recipe details read from the Instagram caption${username ? ` by @${username}` : ''}. Check the amounts and steps and make any edits before saving.`;
+  const genericDescription = !draft.description || draft.description === 'A recipe saved for your kitchen.';
+  let finalDescription = genericDescription
+    ? `A recipe saved from ${username ? `@${username}'s` : 'an'} Instagram ${kind === 'p' ? 'post' : 'reel'}.`
+    : draft.description;
+  if (!genericDescription && finalDescription.length > 700) {
+    finalDescription = finalDescription.split(/(?<=[.!?])\s+/).slice(0, 3).join(' ').slice(0, 700);
+  }
+  // The title carries the main dish name, so trust its category over words like "juice" in the method.
+  const titleCategory = classifyCategory(cleanedTitle);
+  const bodyCategory = classifyCategory(`${finalDescription}\n${ingredientText}`);
+  const titleNamesDinner = /\b(dinner|supper|chicken|salmon|pasta|rigatoni|noodle|steak|roast|curry|stir[- ]fry|casserole|sausage|risotto|lasagna|tacos|chili)\b/i.test(cleanedTitle);
+  const category = titleCategory !== 'dinner' ? titleCategory : titleNamesDinner ? 'dinner' : bodyCategory;
+  const categoryWords = ['breakfast', 'lunch', 'dinner', 'dessert', 'snack', 'drink', 'drinks'];
+  const draftTags = (draft.tags || []).filter((tag) => !categoryWords.includes(String(tag).toLowerCase()));
+
+  return {
+    draft: {
+      title: cleanedTitle,
+      description: finalDescription,
+      category,
+      image: image || draft.image || '',
+      prepTime: draft.prepTime,
+      cookTime: draft.cookTime,
+      baseServings: draft.baseServings,
+      difficulty: draft.difficulty,
+      ingredients: draft.ingredients,
+      steps: draft.steps,
+      equipment: draft.equipment,
+      tags: draftTags.length ? draftTags : makeTagsFallback(readText, category, total),
+      sourceType: kind === 'p' ? 'url' : 'video',
+      sourceName: username ? `Instagram · ${username}` : 'Instagram',
+      sourceUrl: url.href
+    },
+    notice
+  };
+}
+
 export async function importFromUrl(rawUrl) {
   const url = validateHttpUrl(rawUrl);
+  if (isInstagramHost(url)) return importFromInstagram(url.href);
   const host = url.hostname.replace(/^www\./, '');
   let html = '';
   let blockedError = null;
@@ -749,6 +996,7 @@ async function fetchYouTubeCaptions(html) {
 
 export async function importFromVideo(rawUrl, transcriptInput = '') {
   const url = validateHttpUrl(rawUrl);
+  if (isInstagramHost(url)) return importFromInstagram(url.href, transcriptInput);
   const transcript = String(transcriptInput || '').trim();
   const { site, id } = toEmbeddableVideo(url);
   const host = url.hostname.replace(/^www\./, '');

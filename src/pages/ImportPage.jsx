@@ -80,11 +80,12 @@ const HELP = {
   video: {
     title: 'Recipes from your favourite cooking videos.',
     steps: [
-      'Paste a YouTube or Vimeo link. When captions are available, we read the spoken recipe too.',
+      'Paste a YouTube, Vimeo, TikTok or public Instagram link. For Instagram posts and reels we read the caption and the photo from the public embed page.',
+      'For a private Instagram post, copy its caption and paste it in the box below. The recipe draft comes from that text.',
       'No written recipe? Upload the video’s audio or a screen recording up to 3 minutes. We turn the speech into text on this server.',
       'Review the draft, fix anything, then save it to your kitchen.'
     ],
-    tip: 'You can also paste the video description or transcript by hand. Great for videos that list ingredients in the description.'
+    tip: 'You can also paste the video description or transcript by hand. Great for videos that list ingredients in the description, and for private Instagram posts.'
   },
   photo: {
     title: 'Snap a recipe. We will read it.',
@@ -518,7 +519,7 @@ export default function ImportPage() {
                   />
                 </div>
                 <span className="field-hint">
-                  YouTube and Vimeo links work best. We read the title, photo, description and captions when the video has them.
+                  YouTube and Vimeo links work best. Public Instagram posts and reels also work: we read the caption and photo. For a private Instagram post, paste its caption in the box below.
                 </span>
               </label>
 
@@ -550,16 +551,16 @@ export default function ImportPage() {
               </div>
 
               <label className="field">
-                <span className="field-label">Video description or transcript <em>optional</em></span>
+                <span className="field-label">Video description, transcript or Instagram caption <em>optional</em></span>
                 <textarea
                   className="input textarea"
                   rows={7}
                   value={transcript}
                   onChange={(event) => setTranscript(event.target.value)}
-                  placeholder="If the recipe is not listed on the page, paste it here — or upload the video’s audio above and the words will land here. One ingredient or step per line works best."
+                  placeholder="If the recipe is not listed on the page, paste it here — or upload the video’s audio above and the words will land here. For a private Instagram post, paste the caption here. One ingredient or step per line works best."
                 />
                 <span className="field-hint">
-                  This is used together with the link, so you can add speech or missing recipe text before extracting.
+                  This is used together with the link, so you can add speech, a private Instagram caption, or missing recipe text before extracting.
                 </span>
               </label>
             </>
