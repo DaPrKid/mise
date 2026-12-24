@@ -13,6 +13,8 @@ const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
 
 const MAX_BYTES = 40 * 1024 * 1024;
+const SAMPLE_RATE = 16000;
+const MAX_SECONDS = 180;
 
 function ffmpegPath() {
   if (process.env.FFMPEG_PATH) return process.env.FFMPEG_PATH;
@@ -35,7 +37,7 @@ function extractPcm(inputFile, maxSeconds, timeoutMs) {
         '-i', inputFile,
         '-vn',
         '-ac', '1',
-        '-ar', '16000',
+        '-ar', String(SAMPLE_RATE),
         '-f', 'f32le',
         '-t', String(maxSeconds),
         'pipe:1'
@@ -62,7 +64,7 @@ function extractPcm(inputFile, maxSeconds, timeoutMs) {
     }, timeoutMs);
     child.stdout.on('data', (chunk) => {
       total += chunk.length;
-      if (total > 16000 * maxSeconds * 4 + 1024) return;
+      if (total > SAMPLE_RATE * maxSeconds * 4 + 1024) return;
       chunks.push(chunk);
     });
     child.on('error', (error) => finish(error));
@@ -77,8 +79,8 @@ function extractPcm(inputFile, maxSeconds, timeoutMs) {
   });
 }
 
-// Turns an uploaded or downloaded clip into a text transcript. Returns '' when the clip cannot be read.
-export async function transcribeMediaBuffer(buffer, { maxSeconds = 180, timeoutMs = 90000 } = {}) {
+// Turns a downloaded clip into a text transcript. Returns '' when the clip cannot be read.
+async function transcribeMediaBuffer(buffer, { maxSeconds = MAX_SECONDS, timeoutMs = 90000 } = {}) {
   if (!buffer || buffer.length < 2000) return '';
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mise-audio-'));
   const inputFile = path.join(tmpDir, 'clip.bin');
@@ -86,8 +88,7 @@ export async function transcribeMediaBuffer(buffer, { maxSeconds = 180, timeoutM
     fs.writeFileSync(inputFile, buffer);
     const samples = await extractPcm(inputFile, maxSeconds, timeoutMs);
     if (!samples.length) return '';
-    const text = await transcribeFloat32(samples);
-    return String(text || '').trim();
+    return await transcribeFloat32(samples);
   } catch (error) {
     console.error('Speech from video failed:', error?.message || error);
     return '';
@@ -110,14 +111,12 @@ export async function transcribeMediaUrl(mediaUrl, options = {}) {
       headers: {
         'User-Agent': BROWSER_UA,
         Accept: 'video/*,audio/*,*/*;q=0.8',
-        Referer: 'https://www.tiktok.com/',
         ...(options.headers || {})
       },
       signal: AbortSignal.timeout(25000)
     });
     if (!res.ok) return '';
-    const length = Number(res.headers.get('content-length') || 0);
-    if (length > MAX_BYTES) return '';
+    if (Number(res.headers.get('content-length') || 0) > MAX_BYTES) return '';
     const chunks = [];
     let total = 0;
     for await (const chunk of res.body) {
@@ -125,9 +124,7 @@ export async function transcribeMediaUrl(mediaUrl, options = {}) {
       if (total > MAX_BYTES) return '';
       chunks.push(Buffer.from(chunk));
     }
-    const buffer = Buffer.concat(chunks);
-    if (buffer.length < 2000) return '';
-    return await transcribeMediaBuffer(buffer, options);
+    return await transcribeMediaBuffer(Buffer.concat(chunks), options);
   } catch {
     return '';
   }
@@ -141,10 +138,9 @@ export function findMediaUrl(html) {
     /content="([^"]+)"\s+property="og:video(?::secure_url)?"/i,
     /property="twitter:player:stream"\s+content="([^"]+)"/i,
     /<video[^>]+src="([^"]+)"/i,
-    /"video_url":"((?:\\.|[^"\\])+)"/,
+    /"video_url":"((?:\\.|[^"\\])+)"/is,
     /"(?:playAddr|downloadAddr)":"((?:\\.|[^"\\])+)"/,
-    /"play_addr":\{"url_list":\["((?:\\.|[^"\\])+)"/,
-    /"video_url":"([^"]+)"/i
+    /"play_addr":\{"url_list":\["((?:\\.|[^"\\])+)/
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
