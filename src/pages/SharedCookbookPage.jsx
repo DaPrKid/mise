@@ -160,7 +160,14 @@ function SharedCookbookRecipe({ recipe }) {
           </span>
         </div>
         <div className="shared-recipe-info">
-          <p className="eyebrow">From {sourceLabel(recipe)}</p>
+          <p className="eyebrow">
+            From{' '}
+            {recipe.sourceUrl ? (
+              <a className="source-link" href={recipe.sourceUrl} target="_blank" rel="noreferrer noopener">{sourceLabel(recipe)}</a>
+            ) : (
+              sourceLabel(recipe)
+            )}
+          </p>
           <h2>{recipe.title}</h2>
           <p className="shared-recipe-desc">{recipe.description}</p>
           <div className="shared-recipe-meta">

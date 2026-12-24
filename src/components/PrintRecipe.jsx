@@ -71,8 +71,15 @@ export default function PrintRecipe({ recipe, servings, units = 'original' }) {
       </div>
 
       <footer className="print-foot">
-        From {sourceLabel(recipe)}
-        {recipe.sourceUrl ? ` · ${recipe.sourceUrl}` : ''} · Saved in mise
+        From{' '}
+        {recipe.sourceUrl ? (
+          <a href={recipe.sourceUrl} target="_blank" rel="noreferrer noopener">{sourceLabel(recipe)}</a>
+        ) : (
+          sourceLabel(recipe)
+        )}
+        {recipe.sourceUrl ? (
+          <> · <a href={recipe.sourceUrl} target="_blank" rel="noreferrer noopener">{recipe.sourceUrl}</a></>
+        ) : null} · Saved in mise
       </footer>
     </div>
   );

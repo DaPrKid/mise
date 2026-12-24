@@ -3135,6 +3135,18 @@
   left: 9px;
 }
 
+.source-link {
+  color: inherit;
+  text-decoration: none;
+}
+
+.source-link:hover,
+.source-link:focus-visible {
+  color: var(--accent-dark);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .shared-recipe-info {
   display: flex;
   flex-direction: column;
@@ -3521,6 +3533,11 @@
     font-size: 10px;
     color: #444;
     word-break: break-all;
+  }
+
+  .print-foot a {
+    color: inherit;
+    text-decoration: underline;
   }
 }
 

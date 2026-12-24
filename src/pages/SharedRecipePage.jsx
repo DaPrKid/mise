@@ -122,7 +122,14 @@ function SharedRecipe({ recipe }) {
             </span>
           </div>
           <div className="share-intro">
-            <p className="eyebrow">Shared from mise · {sourceLabel(recipe)}</p>
+            <p className="eyebrow">
+              Shared from mise ·{' '}
+              {recipe.sourceUrl ? (
+                <a className="source-link" href={recipe.sourceUrl} target="_blank" rel="noreferrer noopener">{sourceLabel(recipe)}</a>
+              ) : (
+                sourceLabel(recipe)
+              )}
+            </p>
             <h1>{recipe.title}</h1>
             <p className="share-desc">{recipe.description}</p>
             <div className="detail-facts">
