@@ -93,7 +93,14 @@ function isIsoDateString(value) {
 }
 
 function publicUser(user) {
-  return { id: user.id, name: user.name, email: user.email, twoFactorEnabled: Boolean(user.twoFactorEnabled) };
+  return { id: user.id, name: user.name, email: user.email, role: user.role === 'admin' ? 'admin' : 'user', twoFactorEnabled: Boolean(user.twoFactorEnabled) };
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user?.role !== 'admin') {
+    return next(new ApiError(403, 'Only an admin can manage people.'));
+  }
+  return next();
 }
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -309,6 +316,9 @@ app.post('/api/auth/signup', (req, res) => {
   checkPassword(password);
 
   const db = getDb();
+  if (db.users.length > 0) {
+    throw new ApiError(403, 'Ask an admin to create your account.');
+  }
   if (db.users.some((user) => user.email === email)) {
     throw new ApiError(409, 'An account already uses this email. Log in instead.');
   }
@@ -319,6 +329,7 @@ app.post('/api/auth/signup', (req, res) => {
     id: newId('u'),
     name,
     email,
+    role: 'admin',
     passwordSalt: salt,
     passwordHash: hash,
     recoveryHash: hashRecoveryCode(recoveryCode),
@@ -484,6 +495,69 @@ function stateFor(req) {
     settings: kitchen.settings
   };
 }
+
+/* --------------------------------- People --------------------------------- */
+
+function cleanRole(raw, fallback = 'user') {
+  return raw === 'admin' || raw === 'user' ? raw : fallback;
+}
+
+app.get('/api/users', requireAdmin, (req, res) => {
+  const db = getDb();
+  const users = db.users
+    .map((user) => ({ ...publicUser(user), createdAt: user.createdAt || null, isSelf: user.id === req.user.id }))
+    .sort((a, b) => Number(b.isSelf) - Number(a.isSelf) || String(a.createdAt).localeCompare(String(b.createdAt)));
+  res.json({ users });
+});
+
+app.post('/api/users', requireAdmin, (req, res) => {
+  const name = cleanString(req.body?.name, 60);
+  const email = cleanEmail(req.body?.email);
+  const password = String(req.body?.password || '');
+  const role = cleanRole(req.body?.role);
+  if (name.length < 2) throw new ApiError(400, 'Enter the person\u2019s name (at least 2 characters).');
+  checkPassword(password);
+
+  const db = getDb();
+  if (db.users.some((user) => user.email === email)) {
+    throw new ApiError(409, 'An account already uses this email.');
+  }
+
+  const { salt, hash } = hashPassword(password);
+  const recoveryCode = generateRecoveryCode();
+  const user = {
+    id: newId('u'),
+    name,
+    email,
+    role,
+    passwordSalt: salt,
+    passwordHash: hash,
+    recoveryHash: hashRecoveryCode(recoveryCode),
+    twoFactorEnabled: false,
+    twoFactorSecret: null,
+    twoFactorPending: null,
+    backupCodes: [],
+    createdAt: new Date().toISOString()
+  };
+  db.users.push(user);
+  db.kitchens[user.id] = initialKitchen();
+  saveStore();
+  res.status(201).json({ user: publicUser(user), recoveryCode });
+});
+
+app.delete('/api/users/:id', requireAdmin, (req, res) => {
+  const db = getDb();
+  if (req.params.id === req.user.id) {
+    throw new ApiError(400, 'You cannot remove your own account.');
+  }
+  const target = db.users.find((user) => user.id === req.params.id);
+  if (!target) throw new ApiError(404, 'That person no longer has an account.');
+  db.users = db.users.filter((user) => user.id !== target.id);
+  delete db.kitchens[target.id];
+  deleteUserSessions(db, target.id);
+  saveStore();
+  res.json({ ok: true });
+});
 
 /* ------------------------------ Account security -------------------------- */
 

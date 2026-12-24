@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import {
   Check,
   CircleAlert,
@@ -15,7 +15,8 @@ import {
   ShieldCheck,
   Smartphone,
   Upload,
-  User
+  User,
+  Users
 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
 import { api } from '../api.js';
@@ -791,6 +792,27 @@ export default function SettingsPage() {
             Shared recipe, cookbook and meal plan links show only the recipes, ingredients, method and tools. Your notes, cooking history, ratings, prices and leftovers stay private.
           </p>
         </section>
+
+        {user?.role === 'admin' ? (
+          <section className="settings-card admin-card">
+            <div className="settings-card-head">
+              <span className="settings-icon"><Users size={19} aria-hidden="true" /></span>
+              <div>
+                <p className="eyebrow">Admin</p>
+                <h2>People on this server</h2>
+              </div>
+            </div>
+            <p className="settings-note">
+              Add new people, give them a user or admin role, and remove accounts you no longer need.
+            </p>
+            <div className="settings-actions">
+              <Link to="/people" className="btn btn-primary btn-sm">
+                <Users size={15} aria-hidden="true" />
+                Manage people
+              </Link>
+            </div>
+          </section>
+        ) : null}
       </div>
 
       <Modal

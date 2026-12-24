@@ -20,6 +20,7 @@ import SharedPlanPage from './pages/SharedPlanPage.jsx';
 import MealPlanPage from './pages/MealPlanPage.jsx';
 import CookingModePage from './pages/CookingModePage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
+import PeoplePage from './pages/PeoplePage.jsx';
 
 function ScrollToTop() {
   const { pathname } = useLocation();
@@ -203,6 +204,7 @@ export default function App() {
           <Route path="/shopping" element={<ShoppingPage />} />
           <Route path="/import" element={<ImportPage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/people" element={<PeoplePage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>

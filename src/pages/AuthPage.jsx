@@ -28,6 +28,7 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export default function AuthPage({ onAuthed }) {
   const [mode, setMode] = useState('login');
   const [checked, setChecked] = useState(false);
+  const [firstRun, setFirstRun] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [confirmEmail, setConfirmEmail] = useState('');
@@ -46,7 +47,10 @@ export default function AuthPage({ onAuthed }) {
     api
       .health()
       .then((info) => {
-        if (active && info?.accounts === 0) setMode('signup');
+        if (active && info?.accounts === 0) {
+          setFirstRun(true);
+          setMode('signup');
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -206,7 +210,7 @@ export default function AuthPage({ onAuthed }) {
 
   const title =
     mode === 'signup'
-      ? 'Create your mise account.'
+      ? 'Create the admin account.'
       : mode === 'reset'
         ? 'Reset your password.'
         : mode === 'twofactor'
@@ -217,7 +221,7 @@ export default function AuthPage({ onAuthed }) {
 
   const eyebrow =
     mode === 'signup'
-      ? 'Open your kitchen'
+      ? 'First setup'
       : mode === 'reset'
         ? 'Account recovery'
         : mode === 'twofactor'
@@ -228,7 +232,7 @@ export default function AuthPage({ onAuthed }) {
 
   const intro =
     mode === 'signup'
-      ? 'You will start with a few sample recipes and cookbooks. You can edit or remove anything later.'
+      ? 'This is the first account on this server. It is the admin account. The admin can add and remove people later. You will start with a few sample recipes and cookbooks.'
       : mode === 'reset'
         ? 'Use the recovery code you saved when you created your account. We do not send email.'
         : mode === 'twofactor'
@@ -313,29 +317,6 @@ export default function AuthPage({ onAuthed }) {
             </div>
           ) : (
             <>
-              {mode === 'login' || mode === 'signup' ? (
-                <div className="auth-switch" role="tablist" aria-label="Account options">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'login'}
-                    className={mode === 'login' ? 'is-active' : ''}
-                    onClick={() => switchMode('login')}
-                  >
-                    Log in
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={mode === 'signup'}
-                    className={mode === 'signup' ? 'is-active' : ''}
-                    onClick={() => switchMode('signup')}
-                  >
-                    Create account
-                  </button>
-                </div>
-              ) : null}
-
               <form className="auth-form" onSubmit={handleSubmit} noValidate>
                 {mode === 'signup' ? (
                   <label className="field">
@@ -458,7 +439,7 @@ export default function AuthPage({ onAuthed }) {
                   ) : (
                     <>
                       {mode === 'signup'
-                        ? 'Create my kitchen'
+                        ? 'Create admin account'
                         : mode === 'reset'
                           ? 'Set new password'
                           : mode === 'twofactor'
@@ -469,6 +450,10 @@ export default function AuthPage({ onAuthed }) {
                   )}
                 </button>
               </form>
+
+              {mode === 'login' && checked && !firstRun ? (
+                <p className="auth-note">Need an account? Ask the server admin to add you.</p>
+              ) : null}
 
               {mode === 'login' ? (
                 <button type="button" className="auth-link" onClick={() => switchMode('reset')}>

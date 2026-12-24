@@ -120,6 +120,19 @@ export function initStore() {
         for (const [userId, kitchen] of Object.entries(parsed.kitchens)) {
           db.kitchens[userId] = normalizeKitchen(kitchen);
         }
+        // Older accounts have no role. The first account becomes the admin so one person can manage people.
+        let rolesChanged = false;
+        for (const user of db.users) {
+          if (user.role !== 'admin' && user.role !== 'user') {
+            user.role = 'user';
+            rolesChanged = true;
+          }
+        }
+        if (db.users.length && !db.users.some((user) => user.role === 'admin')) {
+          db.users[0].role = 'admin';
+          rolesChanged = true;
+        }
+        if (rolesChanged) saveStore();
       } else {
         // Older single-kitchen data cannot be assigned to a private account. Start with clean accounts instead.
         db = { users: [], sessions: [], kitchens: {} };

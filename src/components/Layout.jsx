@@ -14,6 +14,7 @@ import {
   Settings,
   ShoppingBasket,
   Sparkles,
+  Users,
   WifiOff
 } from 'lucide-react';
 import { isPantryItem, pantryKeySet } from '../lib/pantry.js';
@@ -99,6 +100,18 @@ export default function Layout({ data, refresh, notify, onLogout }) {
               ) : null}
             </NavLink>
           ))}
+          {user?.role === 'admin' ? (
+            <>
+              <p className="side-label side-label-admin">Admin</p>
+              <NavLink
+                to="/people"
+                className={({ isActive }) => `side-link ${isActive ? 'is-active' : ''}`}
+              >
+                <Users size={19} strokeWidth={1.8} aria-hidden="true" />
+                <span>People</span>
+              </NavLink>
+            </>
+          ) : null}
         </nav>
 
         <div className="sidebar-shelf">
@@ -157,6 +170,11 @@ export default function Layout({ data, refresh, notify, onLogout }) {
             <ShoppingBasket size={20} />
             {openShoppingCount > 0 ? <span className="mobile-count">{openShoppingCount}</span> : null}
           </Link>
+          {user?.role === 'admin' ? (
+            <Link to="/people" className="mobile-icon-btn" aria-label="People">
+              <Users size={20} />
+            </Link>
+          ) : null}
           <Link to="/import" className="btn btn-primary btn-sm">
             <Plus size={15} aria-hidden="true" />
             Import

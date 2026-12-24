@@ -10,6 +10,7 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 - Cookbooks, a weekly meal plan, a pantry list and a shopping list with prices.
 - Cook mode with steps, timers and serving scaling.
 - Private accounts with optional two-factor sign-in. Share a recipe, cookbook or meal plan with a link.
+- Admin and user roles. The admin creates and removes people, and each person gets a private kitchen.
 - Install it on a phone as an app. Saved recipes and the last state work offline for reading.
 
 ## Run with Docker
@@ -24,7 +25,7 @@ docker run -d \
   ghcr.io/daprkid/mise:latest
 ```
 
-Open `http://your-server-ip:3000` and create an account.
+Open `http://your-server-ip:3000` and create the admin account. This is the first account on the server, so it becomes the admin. After that, open **People** in the sidebar to add or remove users. New people cannot sign up on their own.
 
 ### Docker Compose
 

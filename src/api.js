@@ -93,6 +93,10 @@ export const api = {
   deleteSession: (id) => request(`/api/auth/sessions/${id}`, { method: 'DELETE' }),
   signOutOtherSessions: () => request('/api/auth/sessions/sign-out-others', { method: 'POST', body: {} }),
 
+  listUsers: () => request('/api/users'),
+  createUser: (payload) => request('/api/users', { method: 'POST', body: payload }),
+  deleteUser: (id) => request(`/api/users/${id}`, { method: 'DELETE' }),
+
   getState: async () => {
     const state = await request('/api/state');
     if (!state.offline) writeStateCache(state);

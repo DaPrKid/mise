@@ -4707,3 +4707,124 @@
     grid-template-columns: repeat(7, 1fr);
   }
 }
+
+/* --------------------------------- People --------------------------------- */
+
+.side-label-admin {
+  margin-top: 18px;
+}
+
+.auth-note {
+  margin: 14px 0 0;
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.people-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.person-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.person-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--green-soft);
+  color: var(--green);
+  font-weight: 600;
+}
+
+.person-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+  gap: 2px;
+}
+
+.person-info strong {
+  font-size: 0.95rem;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.person-info span {
+  color: var(--muted);
+  font-size: 0.8rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.person-you {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.person-role {
+  flex: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--surface-2, #f1ece4);
+  color: var(--ink-soft);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.person-role.is-admin {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.person-joined {
+  flex: none;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.person-remove {
+  flex: none;
+  color: var(--ink-soft);
+}
+
+.person-remove:hover:not(:disabled) {
+  color: #b23a2b;
+}
+
+@media (max-width: 640px) {
+  .person-row {
+    flex-wrap: wrap;
+  }
+
+  .person-info {
+    flex-basis: calc(100% - 60px);
+  }
+
+  .person-joined {
+    display: none;
+  }
+}
