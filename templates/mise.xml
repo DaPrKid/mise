@@ -22,7 +22,9 @@ Highlights:
 - Private accounts with optional two-factor sign-in
 - Installable as an app on a phone and works offline for reading
 
-No database server is needed: everything is stored in /data inside the appdata folder. The first voice import downloads a small speech model (about 45 MB). Photo text import and web search need internet access.</Description>
+No database server is needed: everything is stored in /data inside the appdata folder. The first voice import downloads a small speech model (about 45 MB). Photo text import and web search need internet access.
+
+Automatic updates: install the Unraid Auto Update Applications plugin and tick mise, or run Watchtower for the mise container. See the README, section Automatic updates.</Description>
   <Category>Productivity: Other</Category>
   <WebUI>http://[IP]:[PORT:3000]</WebUI>
   <Icon>https://raw.githubusercontent.com/DaPrKid/mise/main/public/icon-512.png</Icon>
@@ -33,7 +35,7 @@ No database server is needed: everything is stored in /data inside the appdata f
   <Requires>Internet access for web recipe search and for the first download of the speech and photo text models.</Requires>
   <License>MIT</License>
   <Date>2026-12-24</Date>
-  <Changes>1.0.0: first release.</Changes>
+  <Changes>1.0.0: first release. Shared recipes, private recipes, find recipes by website, automatic updates note.</Changes>
   <MinVer>6.9</MinVer>
   <Config Name="WebUI" Target="3000" Default="3000" Mode="tcp" Description="Port for the mise web interface." Type="Port" Display="always" Required="true" Mask="false">3000</Config>
   <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/mise" Mode="rw" Description="Holds db.json (accounts, recipes, plans), uploads and downloaded models. Must persist across updates." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/mise</Config>

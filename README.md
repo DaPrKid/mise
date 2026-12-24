@@ -53,6 +53,26 @@ Change the first `3000` in `-p 3000:3000` if port 3000 is in use. The container 
 
 GitHub Actions builds the image on each push to `main` and publishes `ghcr.io/daprkid/mise:latest`. The workflow is `.github/workflows/publish.yml`.
 
+### Automatic updates
+
+A running container keeps the image it started with. Something on the server must pull the new `latest` image and start a new container. Pick one of these ways.
+
+**Unraid plugin (best when the container comes from the template)**
+
+1. Make sure mise is managed by the Unraid template from the section above. Unraid update tools skip containers that were started with a plain `docker run` command.
+2. Open the Apps tab and install **Auto Update Applications** (by Andrew Zawadzki).
+3. Open Plugins → Auto Update Applications. Tick mise and choose a schedule. You can also delay updates by some days.
+
+**Watchtower (works with the one-line `docker run` command too)**
+
+```sh
+docker run -d --name watchtower --restart unless-stopped \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  containrrr/watchtower --cleanup --interval 3600 mise
+```
+
+Watchtower checks the `mise` container every hour. When a new `ghcr.io/daprkid/mise:latest` image exists, it pulls it, starts a new mise container with the same ports, volumes and settings, and removes the old image. Your data in `/data` stays. If the GHCR package is private, log in to `ghcr.io` first and add `-v /root/.docker/config.json:/config.json:ro` to the Watchtower command.
+
 ## Data
 
 All state lives in `/data`:
