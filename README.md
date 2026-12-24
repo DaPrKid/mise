@@ -4,7 +4,7 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 
 ## Features
 
-- Save a recipe from a website link, a video link, a public Instagram post or reel, pasted text or a photo of a page. Voice notes are transcribed on the machine. For Instagram, mise reads the caption text and photo from the public embed page. Instagram share links (instagram.com/share/...) work too; mise follows them to the post or reel. Private Instagram posts need the caption pasted on the Paste text tab or in the Video tab caption box.
+- Save a recipe from a website link, a video link, a public Instagram post or reel, pasted text, a photo, screenshot or PDF of a page. Voice notes are transcribed on the machine. For Instagram, mise reads the caption text and photo from the public embed page. Instagram share links (instagram.com/share/...) work too; mise follows them to the post or reel. When a reel or TikTok caption has no recipe, mise listens to the video and reads the spoken words. Private Instagram posts need the caption pasted on the Paste text tab or in the Video tab caption box. On the Import page you can also press **Paste from clipboard** or paste a screenshot with Ctrl+V on the Photo tab.
 - Find recipes on the web by name, category, ingredient, meal, diet or similar recipe. Import a result in one tap.
 - Browse a starter catalog on Discover. Search and filter your own recipes.
 - Cookbooks, a weekly meal plan, a pantry list and a shopping list with prices.
@@ -12,7 +12,11 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 - Private accounts with optional two-factor sign-in. Share a recipe, cookbook or meal plan with a link.
 - Admin and user roles. The admin creates and removes people, and each person gets their own kitchen.
 - Shared recipes. Recipes you add show for everyone on the server. Tick **Keep this recipe private** in the editor to hide one, or change it on the recipe page. Other people can cook a shared recipe, plan it and add it to their lists. Only the owner can edit or remove it.
-- Find recipes by website. Type a site name like `allrecipes`, `bbc good food` or `thecookierookie.com` in the search box, or tap a recipe website chip. Mise reads the site's public sitemap (the page list it gives search engines) and lists the recipes from that site in pages of 48, with a “Show more recipes” button. Add a dish to narrow the list, like `thecookierookie.com chicken`. If a site has no readable sitemap, mise falls back to a web search.
+- Find recipes by website. Type a site name like `allrecipes`, `bbc good food` or `thecookierookie.com` in the search box, or tap a recipe website chip. Mise reads the site's public sitemap (the page list it gives search engines) and lists the recipes from that site in pages of 48, with a “Show more recipes” button. Add a dish to narrow the list, like `thecookierookie.com chicken`. Meal, diet, method, time and other Find choices also filter the site's recipe names. If a site has no readable sitemap, mise falls back to a web search.
+- Save your favourite recipe websites. Press **Save site** on a site list to add it to **My sites**. When you open a saved site later, mise marks recipes added since your last visit with a “New” tag and shows how many are new. Press **Mark as seen** to clear them.
+- Import from blocked sites in one click. The `extension` folder has a small Chrome, Edge and Brave extension: open a recipe page, press **Send to mise**, and the page text opens ready to review in mise. See `extension/README.md`. On a phone, install mise as an app and use the system Share menu: choose mise and the shared link opens on the Import page.
+- If a site blocks automatic reading, mise retries with link-preview and plain-client headers, then checks an archived copy and a plain-text reader copy before it asks for the bookmarklet or pasted text.
+- mise warns when a recipe you import looks the same as one already in your kitchen, by link or by title, and links to the saved copy.
 - Install it on a phone as an app. Saved recipes and the last state work offline for reading.
 
 ## Run with Docker

@@ -614,6 +614,22 @@ function selectedSoftTerms(params) {
   return terms;
 }
 
+function titleKey(title) {
+  return normalizeText(cleanText(title, 200)).replace(/\s+/g, ' ').trim();
+}
+
+function savedRecipeIndex(kitchen) {
+  const byUrl = new Map();
+  const byTitle = new Map();
+  for (const recipe of kitchen?.recipes || []) {
+    const canonical = canonicalUrl(recipe.sourceUrl || '');
+    if (canonical && !byUrl.has(canonical)) byUrl.set(canonical, recipe);
+    const key = titleKey(recipe.title || '');
+    if (key.length >= 6 && !byTitle.has(key)) byTitle.set(key, recipe);
+  }
+  return { byUrl, byTitle };
+}
+
 function rankResults(rawItems, params, similarRecipe, kitchen) {
   const softTerms = selectedSoftTerms(params).map((term) => ({
     term,
@@ -621,11 +637,7 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
   }));
   const keywordTokens = tokenizeQuery(`${params.q || ''} ${similarRecipe?.title || ''}`);
   const similarCanonical = canonicalUrl(similarRecipe?.sourceUrl || '');
-  const savedByUrl = new Map();
-  for (const recipe of kitchen?.recipes || []) {
-    const canonical = canonicalUrl(recipe.sourceUrl || '');
-    if (canonical && !savedByUrl.has(canonical)) savedByUrl.set(canonical, recipe);
-  }
+  const { byUrl: savedByUrl, byTitle: savedByTitle } = savedRecipeIndex(kitchen);
 
   const siteHost = params.site || '';
   const siteBrowsing = Boolean(siteHost) && keywordTokens.length === 0 && softTerms.length === 0;
@@ -707,7 +719,7 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
       score += timeMinutes <= params.time ? 2.5 : -2.5;
     }
 
-    const saved = savedByUrl.get(canonical) || null;
+    const saved = savedByUrl.get(canonical) || savedByTitle.get(titleKey(title)) || null;
     candidates.push({
       score,
       index,
@@ -749,6 +761,82 @@ function rankResults(rawItems, params, similarRecipe, kitchen) {
 
 /* ---------------------------- Browse one website --------------------------- */
 
+// Extra words that help match a Find choice against recipe names on a website list.
+const SITE_FILTER_EXTRAS = {
+  breakfast: ['breakfast', 'brunch', 'pancake', 'waffle', 'egg', 'omelet', 'frittata', 'toast', 'oatmeal', 'granola', 'muffin', 'bagel', 'scone', 'biscuit', 'shakshuka', 'porridge', 'crepe', 'cereal'],
+  lunch: ['lunch', 'sandwich', 'wrap', 'salad', 'soup', 'panini', 'taco', 'quesadilla', 'burger'],
+  dessert: ['dessert', 'cake', 'cookie', 'brownie', 'pie', 'tart', 'pudding', 'cheesecake', 'ice cream', 'crumble', 'cobbler', 'donut', 'doughnut', 'cupcake', 'frosting', 'fudge', 'mousse', 'tiramisu', 'baklava', 'macaron', 'sorbet', 'gelato'],
+  snack: ['snack', 'appetizer', 'dip', 'hummus', 'popcorn', 'chips', 'bites', 'spread', 'guacamole', 'salsa', 'trail mix', 'crackers', 'wings', 'nachos', 'bruschetta', 'pinwheel'],
+  drink: ['drink', 'cocktail', 'mocktail', 'smoothie', 'lemonade', 'latte', 'tea', 'coffee', 'juice', 'punch', 'margarita', 'soda', 'milkshake', 'cider', 'hot chocolate', 'wine', 'sangria'],
+  'one-pan': ['one pan', 'one-pan', 'sheet pan', 'skillet', 'one skillet'],
+  'one-pot': ['one pot', 'one-pot', 'crockpot', 'crock pot'],
+  'sheet-pan': ['sheet pan', 'sheet-pan'],
+  'slow-cooker': ['slow cooker', 'crockpot', 'crock pot'],
+  'air-fryer': ['air fryer', 'air-fried', 'air fry'],
+  'pressure-cooker': ['pressure cooker', 'instant pot'],
+  'no-cook': ['no cook', 'no-cook', 'no bake', 'no-bake'],
+  grill: ['grill', 'grilled'],
+  'oven-baked': ['baked', 'bake', 'oven'],
+  stovetop: ['stovetop', 'skillet', 'pan-fried', 'fried'],
+  blender: ['blender', 'smoothie'],
+  wok: ['wok', 'stir fry', 'stir-fry'],
+  easy: ['easy', 'simple', 'quick'],
+  medium: ['homemade', 'from scratch', 'classic'],
+  advanced: ['project', 'challenging', 'advanced', 'overnight']
+};
+
+// Choices that can filter a website's recipe list by words in the recipe name.
+function siteChoiceGroups(params) {
+  const groups = [];
+  const addOption = (label, option, extra = []) => {
+    const words = [...new Set([optionQuery(option), ...(option.match || []), ...extra].map((word) => String(word).toLowerCase()).filter(Boolean))];
+    if (words.length) groups.push({ label, words });
+  };
+  if (params.meal) {
+    if (params.meal.value === 'dinner') {
+      const avoid = [
+        ...SITE_FILTER_EXTRAS.breakfast,
+        ...SITE_FILTER_EXTRAS.dessert,
+        ...SITE_FILTER_EXTRAS.drink,
+        ...SITE_FILTER_EXTRAS.snack
+      ];
+      groups.push({ label: params.meal.label, avoid });
+    } else {
+      addOption(params.meal.label, params.meal, SITE_FILTER_EXTRAS[params.meal.value] || []);
+    }
+  }
+  for (const [label, option] of [
+    ['Dish type', params.type],
+    ['Cuisine', params.cuisine],
+    ['Occasion', params.occasion],
+    ['Effort', params.effort],
+    ['Method', params.method]
+  ]) {
+    if (option) addOption(label, option, SITE_FILTER_EXTRAS[option.value] || []);
+  }
+  for (const value of params.diet) {
+    const option = FIND_DIETS.find((item) => item.value === value);
+    if (option) addOption(option.label, option);
+  }
+  if (params.time && params.time <= 30) {
+    const words = params.time <= 20
+      ? ['quick', 'fast', 'instant', '5 minute', '10 minute', '15 minute', '20 minute', '5-minute', '10-minute', '15-minute', '20-minute', 'no cook', 'no bake']
+      : ['quick', 'fast', 'easy', '15 minute', '20 minute', '30 minute', '15-minute', '20-minute', '30-minute'];
+    groups.push({ label: `${params.time} minutes or less`, words });
+  }
+  return groups;
+}
+
+function siteGroupMatches(words, titleText, group) {
+  const hit = (word) => {
+    const parts = termWords(word);
+    if (!parts.length) return false;
+    return parts.every((part) => words.has(part)) || titleText.includes(String(word).toLowerCase());
+  };
+  if (group.avoid) return !group.avoid.some(hit);
+  return group.words.some(hit);
+}
+
 const SITEMAP_TTL_MS = 10 * 60 * 1000;
 const SITEMAP_MAX_FILES = 10;
 const SITEMAP_MAX_URLS = 8000;
@@ -771,6 +859,23 @@ function sitemapLocs(xml) {
     if (loc) locs.push(loc);
   }
   return locs;
+}
+
+// Reads <url> entries with their optional <lastmod> dates so new recipes can be spotted.
+function sitemapEntries(xml) {
+  const entries = [];
+  for (const block of String(xml || '').matchAll(/<url>([\s\S]*?)<\/url>/gi)) {
+    const locMatch = block[1].match(/<loc>\s*([\s\S]*?)\s*<\/loc>/i);
+    if (!locMatch) continue;
+    const loc = decodeXmlText(locMatch[1]).trim();
+    if (!loc) continue;
+    const modMatch = block[1].match(/<lastmod>\s*([\s\S]*?)\s*<\/lastmod>/i);
+    const rawMod = modMatch ? decodeXmlText(modMatch[1]).trim() : '';
+    const lastmod = rawMod && !Number.isNaN(Date.parse(rawMod)) ? new Date(rawMod).toISOString() : '';
+    entries.push({ loc, lastmod });
+  }
+  if (entries.length) return entries;
+  return sitemapLocs(xml).map((loc) => ({ loc, lastmod: '' }));
 }
 
 function looksLikeSitemapIndex(xml, locs) {
@@ -800,12 +905,12 @@ async function fetchSitemapText(url, timeoutMs = 8000) {
   }
 }
 
-// Reads the website's own sitemap (the page list it gives search engines). Returns [] when the site has none we can read.
-async function siteSitemapUrls(host) {
+// Reads the website's own sitemap (the page list it gives search engines). Returns empty lists when the site has none we can read.
+async function siteSitemap(host) {
   const key = host.toLowerCase();
   const cached = siteSitemapCache.get(key);
   const now = Date.now();
-  if (cached && now - cached.time < SITEMAP_TTL_MS) return cached.urls;
+  if (cached && now - cached.time < SITEMAP_TTL_MS) return { urls: cached.urls, lastmods: cached.lastmods };
   if (cached) siteSitemapCache.delete(key);
 
   const origin = `https://${host}`;
@@ -835,10 +940,11 @@ async function siteSitemapUrls(host) {
   }
 
   const pageUrls = [];
+  const lastmods = new Map();
   const seenPages = new Set();
   const seenSitemaps = new Set();
-  const addPageUrls = (locs) => {
-    for (const loc of locs) {
+  const addPageEntries = (entries) => {
+    for (const { loc, lastmod } of entries) {
       if (pageUrls.length >= SITEMAP_MAX_URLS) return;
       const canonical = canonicalUrl(loc);
       if (!canonical) continue;
@@ -853,6 +959,7 @@ async function siteSitemapUrls(host) {
       if (seenPages.has(canonical)) continue;
       seenPages.add(canonical);
       pageUrls.push(canonical);
+      if (lastmod && (!lastmods.has(canonical) || lastmod > lastmods.get(canonical))) lastmods.set(canonical, lastmod);
     }
   };
 
@@ -870,7 +977,7 @@ async function siteSitemapUrls(host) {
           children.push(loc);
         }
       } else {
-        addPageUrls(locs);
+        addPageEntries(sitemapEntries(text));
       }
     }
     children.sort((a, b) => sitemapChildRank(a) - sitemapChildRank(b));
@@ -880,7 +987,7 @@ async function siteSitemapUrls(host) {
       if (!text) continue;
       const locs = sitemapLocs(text);
       if (!locs.length || looksLikeSitemapIndex(text, locs)) continue;
-      addPageUrls(locs);
+      addPageEntries(sitemapEntries(text));
     }
   }
 
@@ -888,20 +995,20 @@ async function siteSitemapUrls(host) {
     const oldestKey = siteSitemapCache.keys().next().value;
     siteSitemapCache.delete(oldestKey);
   }
-  siteSitemapCache.set(key, { time: now, urls: pageUrls });
-  return pageUrls;
+  siteSitemapCache.set(key, { time: now, urls: pageUrls, lastmods });
+  return { urls: pageUrls, lastmods };
 }
 
 const NON_RECIPE_PATH = /(^|\/)(category|categories|tag|tags|author|authors|page|pages|feed|rss|search|about|about-us|contact|privacy|privacy-policy|terms|terms-of-service|disclosure|subscribe|newsletter|shop|store|cart|login|account|wp-[^/]*|amp)(\/|$)/i;
 
-function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page) {
+function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, options = {}) {
   const keywordTokens = tokenizeQuery(`${params.q || ''} ${similarRecipe?.title || ''}`);
   const softTerms = selectedSoftTerms(params);
-  const savedByUrl = new Map();
-  for (const recipe of kitchen?.recipes || []) {
-    const canonical = canonicalUrl(recipe.sourceUrl || '');
-    if (canonical && !savedByUrl.has(canonical)) savedByUrl.set(canonical, recipe);
-  }
+  const { byUrl: savedByUrl, byTitle: savedByTitle } = savedRecipeIndex(kitchen);
+  const lastmods = options.lastmods instanceof Map ? options.lastmods : new Map();
+  const visitedAt = options.favorite?.lastVisitAt ? Date.parse(options.favorite.lastVisitAt) : 0;
+  const choiceGroups = siteChoiceGroups(params);
+  const filterLabels = choiceGroups.map((group) => group.label);
 
   const candidates = [];
   const seenTitles = new Set();
@@ -926,6 +1033,10 @@ function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page) {
     const wordSet = new Set(wordList);
     if (!wordList.length) return;
     if (params.exclude.some((term) => containsTerm(wordSet, term))) return;
+    if (choiceGroups.length) {
+      const lowerTitle = ` ${title.toLowerCase()} `;
+      if (!choiceGroups.every((group) => siteGroupMatches(wordSet, lowerTitle, group))) return;
+    }
 
     let keywordHits = 0;
     let allKeywords = true;
@@ -947,10 +1058,13 @@ function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page) {
     }
     const recipePath = /\/recipes?\//.test(path);
     const score = keywordHits * 2.5 + matchedIngredients.length * 3 + softMatched * 1.5 + (recipePath ? 3 : 0);
-    const saved = savedByUrl.get(url) || null;
+    const saved = savedByUrl.get(url) || savedByTitle.get(titleKey(title)) || null;
+    const lastmod = lastmods.get(url) || '';
+    const isNew = Boolean(visitedAt && lastmod && Date.parse(lastmod) > visitedAt);
     candidates.push({
       score,
       index,
+      isNew,
       data: {
         title,
         url,
@@ -959,19 +1073,27 @@ function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page) {
         matchedIngredients,
         timeHint: '',
         savedRecipeId: saved?.id || null,
-        savedRecipeTitle: saved?.title || ''
+        savedRecipeTitle: saved?.title || '',
+        isNew,
+        publishedAt: lastmod
       }
     });
   });
 
-  const browsing = keywordTokens.length === 0 && softTerms.length === 0 && params.include.length === 0;
-  // A plain site browse keeps the sitemap order (usually newest first). Searches with words rank by match.
-  const ordered = browsing ? candidates : [...candidates].sort((a, b) => b.score - a.score || a.index - b.index);
+  const browsing = keywordTokens.length === 0 && softTerms.length === 0 && params.include.length === 0 && choiceGroups.length === 0;
+  // New recipes from a saved site come first. A plain site browse keeps the sitemap order after that.
+  // Searches with words rank by match.
+  const ordered = browsing
+    ? [...candidates].sort((a, b) => Number(b.isNew) - Number(a.isNew) || a.index - b.index)
+    : [...candidates].sort((a, b) => Number(b.isNew) - Number(a.isNew) || b.score - a.score || a.index - b.index);
   const totalFound = ordered.length;
+  const newCount = ordered.filter((candidate) => candidate.isNew).length;
   const start = (page - 1) * SITE_PAGE_SIZE;
   return {
     results: ordered.slice(start, start + SITE_PAGE_SIZE).map((candidate) => candidate.data),
-    totalFound
+    totalFound,
+    newCount,
+    filters: filterLabels
   };
 }
 
@@ -997,9 +1119,10 @@ export async function findWebRecipes(rawQuery, kitchen) {
   // A website search reads the site's own sitemap first, so one site gives many recipes, not only the few an engine shows.
   if (params.site) {
     try {
-      const urls = await siteSitemapUrls(params.site);
+      const { urls, lastmods } = await siteSitemap(params.site);
       if (urls.length) {
-        const siteResult = sitemapBrowseResults(urls, params, similarRecipe, kitchen, page);
+        const favorite = (kitchen?.favoriteSites || []).find((item) => item.site === params.site) || null;
+        const siteResult = sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, { lastmods, favorite });
         if (siteResult.totalFound > 0) {
           return {
             query: buildSearchQuery(params, similarRecipe),
@@ -1011,6 +1134,9 @@ export async function findWebRecipes(rawQuery, kitchen) {
             page,
             pageSize: SITE_PAGE_SIZE,
             hasMore: (page - 1) * SITE_PAGE_SIZE + siteResult.results.length < siteResult.totalFound,
+            filters: siteResult.filters,
+            favoriteSite: favorite ? { site: favorite.site, addedAt: favorite.addedAt, lastVisitAt: favorite.lastVisitAt } : null,
+            newCount: siteResult.newCount,
             similarTo: similarRecipe ? { id: similarRecipe.id, title: similarRecipe.title } : null
           };
         }

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Send to mise</title>
+    <style>
+      body {
+        width: 300px;
+        margin: 0;
+        padding: 16px;
+        font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+        color: #243b2c;
+        background: #f6f2e9;
+      }
+      h1 {
+        margin: 0 0 4px;
+        font-size: 16px;
+      }
+      p {
+        margin: 0 0 12px;
+        color: #55635a;
+        font-size: 12px;
+        line-height: 1.5;
+      }
+      label {
+        display: block;
+        margin-bottom: 5px;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        margin-bottom: 12px;
+        padding: 9px 10px;
+        border: 1px solid #d7d2c4;
+        border-radius: 10px;
+        font: inherit;
+        font-size: 13px;
+        background: #fffdf8;
+      }
+      button {
+        width: 100%;
+        padding: 10px 12px;
+        border: 0;
+        border-radius: 999px;
+        background: #c65f3c;
+        color: #fffdf8;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button:disabled {
+        opacity: 0.65;
+        cursor: default;
+      }
+      #status {
+        margin: 10px 0 0;
+        color: #7a3d24;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Send to mise</h1>
+    <p>Open a recipe page, then press the button. mise opens with the recipe ready to review.</p>
+    <label for="server">Your mise address</label>
+    <input id="server" type="url" placeholder="http://192.168.1.20:3000" autocomplete="off" spellcheck="false" />
+    <button id="send" type="button">Send this page to mise</button>
+    <p id="status" role="status"></p>
+    <script src="popup.js"></script>
+  </body>
+</html>

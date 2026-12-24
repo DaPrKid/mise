@@ -18,8 +18,23 @@ async function getTranscriber() {
 }
 
 /**
+ * Transcribe mono 16 kHz float samples. We limit clips to 3 minutes so one local transcription stays quick.
+ */
+export async function transcribeFloat32(samples) {
+  if (!samples || samples.length < 800) throw new Error('Clip is too short.');
+  if (samples.length > 16000 * 180) throw new Error('Clip is longer than 3 minutes.');
+  const run = async () => {
+    const transcriber = await getTranscriber();
+    const result = await transcriber(samples, { sampling_rate: 16000, chunk_length_s: 30, stride_length_s: 5 });
+    return String(result?.text || '').trim();
+  };
+  const next = queue.then(run, run);
+  queue = next.catch(() => {});
+  return next;
+}
+
+/**
  * Transcribe mono 16 kHz float samples sent from the browser as base64.
- * We limit clips to 3 minutes so a single local transcription stays quick.
  */
 export async function transcribeSamples(audioBase64) {
   const buffer = Buffer.from(String(audioBase64 || ''), 'base64');
@@ -29,13 +44,5 @@ export async function transcribeSamples(audioBase64) {
   const samples = new Float32Array(sampleCount);
   const view = new DataView(buffer.buffer, buffer.byteOffset, sampleCount * 4);
   for (let i = 0; i < sampleCount; i += 1) samples[i] = view.getFloat32(i * 4, true);
-
-  const run = async () => {
-    const transcriber = await getTranscriber();
-    const result = await transcriber(samples, { sampling_rate: 16000, chunk_length_s: 30, stride_length_s: 5 });
-    return String(result?.text || '').trim();
-  };
-  const next = queue.then(run, run);
-  queue = next.catch(() => {});
-  return next;
+  return transcribeFloat32(samples);
 }

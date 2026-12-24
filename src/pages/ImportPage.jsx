@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ClipboardPaste,
   Copy,
+  FileText,
   Globe,
   Info,
   ListChecks,
@@ -22,6 +23,16 @@ import { api } from '../api.js';
 import { copyText } from '../lib/format.js';
 import { fetchImageAsDataUrl, resizeImageFile } from '../lib/image.js';
 import { audioFileToPcmBase64 } from '../lib/audio.js';
+import { findDuplicateRecipe } from '../lib/duplicates.js';
+
+function readFileDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not open that file. Try another file.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 const SOURCES = [
   {
@@ -66,7 +77,7 @@ const HELP = {
       'We look for the title, ingredients, method, times and cookware.',
       'Check the draft, tweak anything, then save it to your kitchen.'
     ],
-    tip: 'Best results: keep one ingredient or step per line, with a heading like “Ingredients”.'
+    tip: 'Best results: keep one ingredient or step per line, with a heading like “Ingredients”. “Paste from clipboard” fills the box with what you copied.'
   },
   url: {
     title: 'A link is all we need to start.',
@@ -81,6 +92,7 @@ const HELP = {
     title: 'Recipes from your favourite cooking videos.',
     steps: [
       'Paste a YouTube, Vimeo, TikTok or public Instagram link. For Instagram posts and reels we read the caption and the photo from the public embed page.',
+      'When a reel or TikTok caption does not list the recipe, mise listens to the video and reads the spoken words when it can get the video file.',
       'For a private Instagram post, copy its caption and paste it in the box below. The recipe draft comes from that text.',
       'No written recipe? Upload the video’s audio or a screen recording up to 3 minutes. We turn the speech into text on this server.',
       'Review the draft, fix anything, then save it to your kitchen.'
@@ -90,11 +102,11 @@ const HELP = {
   photo: {
     title: 'Snap a recipe. We will read it.',
     steps: [
-      'Upload a bright, sharp photo or screenshot with the recipe text in view.',
+      'Upload a bright, sharp photo, a screenshot or a PDF with the recipe text in view.',
       'Our text reader pulls out the lines and sorts them into a recipe draft.',
       'Fix any words the scan misread, then save it to your kitchen.'
     ],
-    tip: 'Best results: good light, a straight angle, and the full ingredient list and method in the photo. Printed pages and clean screenshots read best.'
+    tip: 'Best results: good light, a straight angle, and the full ingredient list and method in view. On a computer, press Ctrl+V to paste a screenshot straight into the Photo tab.'
   }
 };
 
@@ -159,20 +171,84 @@ export default function ImportPage() {
   const [bookmarkNotice, setBookmarkNotice] = useState('');
   const [bookmarkCopied, setBookmarkCopied] = useState(false);
   const [blockedHelp, setBlockedHelp] = useState(false);
+  const [clipboardBusy, setClipboardBusy] = useState(false);
   const bookmarkletRef = useRef(null);
   const speechInputRef = useRef(null);
+  const autoRef = useRef(false);
   const bookmarkletHref = useMemo(() => buildBookmarklet(), []);
 
   const help = HELP[source];
 
+  // Links from Find, shared links from a phone (share target) and ?url= links extract as soon as the page opens.
   useEffect(() => {
+    if (autoRef.current) return;
     const params = new URLSearchParams(window.location.search);
-    const presetUrl = params.get('url');
-    if (presetUrl && /^https?:\/\//i.test(presetUrl)) {
+    const rawUrl = (params.get('url') || '').trim();
+    const rawText = [params.get('title') || '', params.get('text') || ''].filter(Boolean).join('\n').trim();
+    const shared = params.has('url') || params.has('text') || params.has('title');
+    const textUrl = (rawText.match(/https?:\/\/[^\s]+/i) || [])[0] || '';
+    const presetUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : textUrl;
+    if (!presetUrl && !rawText) return;
+    autoRef.current = true;
+    if (shared) window.history.replaceState(null, '', window.location.pathname);
+    const sharedCaption = rawText.replace(/https?:\/\/[^\s]+/ig, '').trim();
+    const kind = presetUrl ? (/instagram\.com|instagr\.am/i.test(presetUrl) ? 'video' : 'url') : 'paste';
+    if (kind === 'video') {
+      setSource('video');
+      setVideoUrl(presetUrl);
+      if (sharedCaption) setTranscript(sharedCaption);
+    } else if (kind === 'url') {
       setSource('url');
       setUrl(presetUrl);
+    } else {
+      setSource('paste');
+      setPasteText(rawText);
     }
+    setError('');
+    setBlockedHelp(false);
+    setLoading(true);
+    const pending = kind === 'video' ? api.importVideo(presetUrl, sharedCaption) : kind === 'url' ? api.importUrl(presetUrl) : api.importPaste(rawText);
+    pending
+      .then((response) => {
+        setResult(response);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      })
+      .catch((err) => {
+        const message = err.message || 'We could not read that recipe. Please try again.';
+        setError(message);
+        setBlockedHelp(/blocked|bookmarklet|HTTP 4\d\d/i.test(message));
+      })
+      .finally(() => setLoading(false));
   }, []);
+
+  // Ctrl+V a screenshot into the Photo tab.
+  useEffect(() => {
+    if (source !== 'photo') return undefined;
+    const onPaste = async (event) => {
+      if (loading || transcribing) return;
+      const target = event.target;
+      if (target && /^(INPUT|TEXTAREA)$/.test(target.tagName)) return;
+      const items = event.clipboardData?.items || [];
+      for (const item of items) {
+        if (!item.type || !/^image\//i.test(item.type)) continue;
+        const file = item.getAsFile();
+        if (!file) continue;
+        event.preventDefault();
+        setError('');
+        setPhotoName('Screenshot from clipboard');
+        try {
+          const dataUrl = await resizeImageFile(file, { maxSize: 2000, quality: 0.9 });
+          setPhotoDataUrl(dataUrl);
+          notify('Screenshot pasted. Press Extract recipe to read it.');
+        } catch (err) {
+          setError(err.message || 'Could not read that screenshot. Try another image.');
+        }
+        return;
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [source, loading, transcribing, notify]);
 
   useEffect(() => {
     const hash = window.location.hash || '';
@@ -254,12 +330,40 @@ export default function ImportPage() {
     if (!file) return;
     setError('');
     setPhotoName(file.name);
+    const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
     try {
-      const dataUrl = await resizeImageFile(file, { maxSize: 2000, quality: 0.9 });
-      setPhotoDataUrl(dataUrl);
+      if (isPdf) {
+        if (file.size > 15 * 1024 * 1024) throw new Error('That PDF is too large. Choose one under 15 MB.');
+        const dataUrl = await readFileDataUrl(file);
+        if (!dataUrl.startsWith('data:application/pdf')) throw new Error('That file is not a PDF. Try another file.');
+        setPhotoDataUrl(dataUrl);
+      } else {
+        const dataUrl = await resizeImageFile(file, { maxSize: 2000, quality: 0.9 });
+        setPhotoDataUrl(dataUrl);
+      }
     } catch (err) {
-      setError(err.message || 'Could not open that photo. Try another image.');
+      setError(err.message || 'Could not open that file. Try another image or PDF.');
       setPhotoDataUrl('');
+    }
+  };
+
+  const handlePasteClipboard = async () => {
+    if (clipboardBusy) return;
+    if (!navigator.clipboard?.readText) {
+      setError('This browser cannot read the clipboard. Paste with Ctrl+V or tap and hold in the box.');
+      return;
+    }
+    setClipboardBusy(true);
+    setError('');
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) throw new Error('The clipboard has no text. Copy a recipe first.');
+      setPasteText(text);
+      notify('Recipe text pasted. Press Extract recipe to read it.');
+    } catch (err) {
+      setError(err.message || 'Could not read the clipboard. Paste with Ctrl+V or tap and hold in the box.');
+    } finally {
+      setClipboardBusy(false);
     }
   };
 
@@ -304,8 +408,8 @@ export default function ImportPage() {
         if (!videoUrl.trim()) throw new Error('Paste a video link first, or use “Try an example”.');
         response = await api.importVideo(videoUrl.trim(), transcript.trim());
       } else {
-        if (!photoDataUrl) throw new Error('Choose a photo of a recipe first, or use “Try an example”.');
-        response = await api.importPhoto(photoDataUrl);
+        if (!photoDataUrl) throw new Error('Choose a photo, screenshot or PDF first, or use “Try an example”.');
+        response = photoDataUrl.startsWith('data:application/pdf') ? await api.importPdf(photoDataUrl) : await api.importPhoto(photoDataUrl);
       }
       setResult(response);
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -353,6 +457,7 @@ export default function ImportPage() {
   };
 
   if (result) {
+    const duplicate = findDuplicateRecipe(data.recipes, result.draft);
     return (
       <div className="page import-page">
         <div className="detail-topbar">
@@ -370,6 +475,18 @@ export default function ImportPage() {
             <p>{result.notice}</p>
           </div>
         </div>
+        {duplicate ? (
+          <div className="import-ready-banner import-duplicate-banner" role="status">
+            <span className="import-ready-icon" aria-hidden="true">
+              <Info size={20} />
+            </span>
+            <div>
+              <strong>You already saved this recipe: {duplicate.title}</strong>
+              <p>Open your saved copy. You can still save another copy below if you want a changed version.</p>
+              <Link className="btn btn-soft btn-sm" to={`/recipes/${duplicate.id}`}>Open saved recipe</Link>
+            </div>
+          </div>
+        ) : null}
         <RecipeEditor
           key={result.draft.sourceUrl || result.draft.title}
           initial={result.draft}
@@ -471,16 +588,28 @@ export default function ImportPage() {
           </div>
 
           {source === 'paste' ? (
-            <label className="field">
-              <span className="field-label">Recipe text</span>
+            <div className="field">
+              <div className="field-top-row">
+                <label className="field-label" htmlFor="import-paste-text">Recipe text</label>
+                <button
+                  type="button"
+                  className="btn btn-soft btn-sm"
+                  onClick={handlePasteClipboard}
+                  disabled={loading || transcribing || clipboardBusy}
+                >
+                  <ClipboardPaste size={15} aria-hidden="true" />
+                  {clipboardBusy ? 'Reading clipboard…' : 'Paste from clipboard'}
+                </button>
+              </div>
               <textarea
+                id="import-paste-text"
                 className="input textarea import-textarea"
                 rows={14}
                 value={pasteText}
                 onChange={(event) => setPasteText(event.target.value)}
                 placeholder={'Paste your recipe here…\n\nIngredients\n2 cups flour\n…\n\nInstructions\n1. Mix…\n2. Bake…'}
               />
-            </label>
+            </div>
           ) : null}
 
           {source === 'url' ? (
@@ -570,27 +699,31 @@ export default function ImportPage() {
             <div className="photo-import">
               <div className={`photo-drop ${photoDataUrl ? 'has-image' : ''}`}>
                 {photoDataUrl ? (
-                  <img src={photoDataUrl} alt="Recipe photo to read" />
+                  photoDataUrl.startsWith('data:application/pdf') ? (
+                    <span className="photo-drop-art" aria-hidden="true"><FileText size={32} /></span>
+                  ) : (
+                    <img src={photoDataUrl} alt="Recipe photo to read" />
+                  )
                 ) : (
                   <span className="photo-drop-art" aria-hidden="true"><Camera size={32} /></span>
                 )}
               </div>
               <div className="photo-import-side">
                 <label htmlFor="photo-import-file" className={`btn btn-primary ${loading ? 'is-disabled' : ''}`}>
-                  <Camera size={17} aria-hidden="true" />
-                  {photoDataUrl ? 'Choose another photo' : 'Choose a photo'}
+                  {photoDataUrl?.startsWith('data:application/pdf') ? <FileText size={17} aria-hidden="true" /> : <Camera size={17} aria-hidden="true" />}
+                  {photoDataUrl ? 'Choose another file' : 'Choose a photo, screenshot or PDF'}
                 </label>
                 <input
                   id="photo-import-file"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf"
                   className="sr-only"
                   onChange={handlePhotoFile}
                   disabled={loading}
                 />
                 <p className="field-hint">
                   {photoName ? `Selected: ${photoName}. ` : ''}
-                  Use a bright, sharp photo or screenshot with the full recipe in view. Text reader works best on printed pages and clean screenshots.
+                  Use a bright, sharp photo, a screenshot or a PDF with the full recipe in view. On a computer you can also press Ctrl+V to paste a screenshot here.
                 </p>
               </div>
             </div>

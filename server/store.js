@@ -28,8 +28,24 @@ export function emptyKitchen() {
     mealPlan: [],
     pantry: [],
     planShares: [],
+    favoriteSites: [],
     settings: { units: 'original' }
   };
+}
+
+export function normalizeFavoriteSite(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const site = String(entry.site || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/^www\./, '')
+    .split(/[/?#]/)[0];
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(site) || site.length > 120) return null;
+  const now = new Date().toISOString();
+  const addedAt = typeof entry.addedAt === 'string' && !Number.isNaN(Date.parse(entry.addedAt)) ? entry.addedAt : now;
+  const lastVisitAt = typeof entry.lastVisitAt === 'string' && !Number.isNaN(Date.parse(entry.lastVisitAt)) ? entry.lastVisitAt : addedAt;
+  return { site, addedAt, lastVisitAt };
 }
 
 function normalizePrice(value) {
@@ -100,6 +116,9 @@ export function normalizeKitchen(input) {
     mealPlan: Array.isArray(raw.mealPlan) ? raw.mealPlan.map(normalizeMealEntry) : [],
     pantry: Array.isArray(raw.pantry) ? raw.pantry : [],
     planShares: Array.isArray(raw.planShares) ? raw.planShares.map(normalizePlanShare).filter(Boolean) : [],
+    favoriteSites: Array.isArray(raw.favoriteSites)
+      ? raw.favoriteSites.map(normalizeFavoriteSite).filter(Boolean).filter((item, index, arr) => arr.findIndex((other) => other.site === item.site) === index)
+      : [],
     settings: {
       units: settings.units === 'metric' ? 'metric' : 'original'
     }

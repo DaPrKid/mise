@@ -1,8 +1,14 @@
 import * as cheerio from 'cheerio';
 import fs from 'node:fs';
+import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { readTextFromImage } from './ocr.js';
 import { getUploadsDir } from './store.js';
+import { findMediaUrl, transcribeMediaUrl } from './speech.js';
+
+const require = createRequire(import.meta.url);
 import {
   parseRecipeText,
   parseIngredientLine,
@@ -34,6 +40,10 @@ const BROWSER_HEADERS = {
 const FALLBACK_CLIENT_HEADERS = [
   {
     'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
+    'Accept': 'text/html,*/*'
+  },
+  {
+    'User-Agent': 'Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)',
     'Accept': 'text/html,*/*'
   },
   { 'User-Agent': 'curl/8.5.0', 'Accept': '*/*' }
@@ -85,6 +95,24 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   }
 }
 
+function blockedPageError(status = 403) {
+  const error = new ImportError(
+    `That site blocked automatic reading (HTTP ${status}). Use the Send to mise extension or the bookmarklet, or copy the recipe text and use the Paste text tab.`
+  );
+  error.code = 'blocked';
+  return error;
+}
+
+// Some sites send a 200 page that is only a bot check or an error notice, not the recipe.
+function looksBlockedHtml(html) {
+  const text = String(html || '');
+  const head = text.slice(0, 5000);
+  if (/<title>\s*(?:just a moment|attention required|access denied|forbidden|403 forbidden|404 not found|page not found)/i.test(head)) return true;
+  if (/just a moment\.\.\.|checking your browser before accessing|enable javascript and cookies to continue|cf-chl|cf_chl_opt|challenge-platform|ddos-guard|attention required!? \| cloudflare/i.test(head)) return true;
+  if (text.length < 350 && !/<(?:article|main|body)/i.test(text)) return true;
+  return false;
+}
+
 async function fetchPage(url, timeoutMs = 15000) {
   let res = await fetchWithTimeout(url, {}, timeoutMs);
   if ([401, 402, 403, 429].includes(res.status)) {
@@ -121,44 +149,126 @@ async function fetchPage(url, timeoutMs = 15000) {
   }
   if (!res.ok) {
     const blocked = [401, 402, 403, 429, 451].includes(res.status);
-    const error = new ImportError(
-      blocked
-        ? `That site blocked automatic reading (HTTP ${res.status}). Use the browser bookmarklet on the Import page, or copy the recipe text and use the Paste text tab.`
-        : `That site did not return the recipe page (HTTP ${res.status}). Check the link, or paste the recipe text instead.`
-    );
-    if (blocked) error.code = 'blocked';
-    throw error;
+    if (blocked) throw blockedPageError(res.status);
+    throw new ImportError(`That site did not return the recipe page (HTTP ${res.status}). Check the link, or paste the recipe text instead.`);
   }
   const type = res.headers.get('content-type') || '';
   if (type && !/html|xml|text\/plain/i.test(type)) {
     throw new ImportError('That link does not point to a web page. Check the address and try again.');
   }
   const html = await res.text();
+  if (looksBlockedHtml(html)) throw blockedPageError(res.status || 403);
   return html.slice(0, 3_000_000);
+}
+
+function archivedHtmlOk(html) {
+  const text = String(html || '');
+  if (text.length < 500 || !/recipe|ingredient/i.test(text)) return '';
+  if (looksBlockedHtml(text)) return '';
+  return text.slice(0, 3_000_000);
+}
+
+// Wayback answers Node fetch with HTTP 429, so archive requests use the plain https client.
+function nodeGetText(targetUrl, timeoutMs = 20000, redirects = 3) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(targetUrl);
+    } catch {
+      resolve({ ok: false, status: 0, type: '', text: '' });
+      return;
+    }
+    const client = parsed.protocol === 'http:' ? http : https;
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const req = client.get(
+      parsed,
+      {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+          'Accept-Language': 'en-US,en;q=0.7'
+        }
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        const type = String(res.headers['content-type'] || '');
+        if (status >= 300 && status < 400 && res.headers.location && redirects > 0) {
+          res.resume();
+          nodeGetText(new URL(res.headers.location, parsed).href, timeoutMs, redirects - 1).then(finish);
+          return;
+        }
+        const chunks = [];
+        let size = 0;
+        res.on('data', (chunk) => {
+          size += chunk.length;
+          if (size > 3_500_000) {
+            req.destroy();
+            finish({ ok: status >= 200 && status < 300, status, type, text: Buffer.concat(chunks).toString('utf8') });
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () =>
+          finish({ ok: status >= 200 && status < 300, status, type, text: Buffer.concat(chunks).toString('utf8') })
+        );
+        res.on('error', () => finish({ ok: false, status, type, text: '' }));
+      }
+    );
+    req.setTimeout(timeoutMs, () => {
+      req.destroy();
+      finish({ ok: false, status: 0, type: '', text: '' });
+    });
+    req.on('error', () => finish({ ok: false, status: 0, type: '', text: '' }));
+  });
+}
+
+async function readWaybackSnapshot(snapshotUrl) {
+  const page = await nodeGetText(snapshotUrl, 20000);
+  if (!page.ok) return '';
+  if (page.type && !/html|xml|text\/plain/i.test(page.type)) return '';
+  return archivedHtmlOk(page.text);
 }
 
 async function fetchArchivedPage(url) {
   try {
-    const res = await fetchWithTimeout(
+    const res = await nodeGetText(
       `https://archive.org/wayback/available?url=${encodeURIComponent(url.href)}`,
-      {},
       8000
     );
-    if (!res.ok) return '';
-    const info = await res.json();
-    const snap = info?.archived_snapshots?.closest;
-    if (!snap?.available || !snap.url || String(snap.status) !== '200') return '';
-    const snapshotUrl = String(snap.url).replace(/\/web\/(\d+)\//, '/web/$1id_/');
-    const page = await fetchWithTimeout(snapshotUrl, {}, 20000);
-    if (!page.ok) return '';
-    const type = page.headers.get('content-type') || '';
-    if (type && !/html|xml|text\/plain/i.test(type)) return '';
-    const html = await page.text();
-    if (html.length < 500 || !/recipe|ingredient/i.test(html)) return '';
-    return html.slice(0, 3_000_000);
+    if (res.ok) {
+      const info = JSON.parse(res.text);
+      const snap = info?.archived_snapshots?.closest;
+      if (snap?.available && snap.url && String(snap.status) === '200') {
+        const snapshotUrl = String(snap.url).replace(/\/web\/(\d+)\//, '/web/$1id_/');
+        const html = await readWaybackSnapshot(snapshotUrl);
+        if (html) return html;
+      }
+    }
   } catch {
-    return '';
+    // Try the archive list and latest copy below.
   }
+  try {
+    const cdx = await nodeGetText(
+      `https://web.archive.org/cdx/search/cdx?url=${encodeURIComponent(url.href)}&output=json&filter=statuscode:200&filter=mimetype:text/html&fl=timestamp,original&limit=-3&collapse=digest`,
+      10000
+    );
+    if (cdx.ok) {
+      const rows = JSON.parse(cdx.text);
+      for (const row of (Array.isArray(rows) ? rows.slice(1) : []).reverse()) {
+        if (!Array.isArray(row) || row.length < 2) continue;
+        const html = await readWaybackSnapshot(`https://web.archive.org/web/${row[0]}id_/${row[1]}`);
+        if (html) return html;
+      }
+    }
+  } catch {
+    // Fall through to the direct latest copy.
+  }
+  return readWaybackSnapshot(`https://web.archive.org/web/2id_/${url.href}`);
 }
 
 async function fetchReaderText(url) {
@@ -633,7 +743,8 @@ function parseInstagramEmbed(html) {
   }
   caption = caption.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
   const image = $('.EmbeddedMediaImage').first().attr('src') || $('meta[property="og:image"]').attr('content') || '';
-  return { username, caption, image: instagramImageUrl(image) };
+  const video = $('video').first().attr('src') || $('video source').first().attr('src') || findMediaUrl(html);
+  return { username, caption, image: instagramImageUrl(image), video: video || '' };
 }
 
 // Reads the caption and photo from the page link-preview tags: og:title is `<name> on Instagram: "<caption>"`.
@@ -656,7 +767,7 @@ function parseInstagramMeta(html) {
     if (descMatch) caption = descMatch[1];
   }
   caption = caption.replace(/\r/g, '').replace(/\n{3,}/g, '\n\n').trim();
-  return { username, caption, image: instagramImageUrl(image) };
+  return { username, caption, image: instagramImageUrl(image), video: findMediaUrl(html) };
 }
 
 // Reads the public embed page for one post or reel. Falls back to the public post page read as a link preview.
@@ -673,7 +784,7 @@ async function readInstagramPost(kind, code) {
       const html = await res.text();
       if (!looksLikeInstagramEmbed(html)) continue;
       const parsed = parseInstagramEmbed(html);
-      if (parsed.caption || parsed.image) return parsed;
+      if (parsed.caption || parsed.image || parsed.video) return parsed;
     } catch {
       // Try the next form of the embed link.
     }
@@ -689,7 +800,7 @@ async function readInstagramPost(kind, code) {
       if (!res.ok || /\/accounts\/login/.test(res.url || '')) continue;
       const html = await res.text();
       const parsed = parseInstagramMeta(html);
-      if (parsed.caption || parsed.image) return parsed;
+      if (parsed.caption || parsed.image || parsed.video) return parsed;
     } catch {
       // Try the next link form.
     }
@@ -748,11 +859,17 @@ export async function importFromInstagram(rawUrl, captionInput = '') {
     caption = post.caption;
     image = await saveInstagramImage(post.image, code);
   }
-  const readText = [extraText, caption].filter(Boolean).join('\n\n');
+  // When the caption does not hold a recipe, listen to the reel or video for spoken ingredients and steps.
+  let speech = '';
+  if (post?.video && !extraText && (!caption || parseRecipeText(caption).ingredients.length === 0)) {
+    speech = await transcribeMediaUrl(post.video);
+  }
+  const speechUsed = Boolean(speech && speech.length > 20);
+  const readText = [extraText, caption, speechUsed ? speech : ''].filter(Boolean).join('\n\n');
   if (!readText) {
     if (image) {
       throw new ImportError(
-        'This Instagram post has no caption we can read. It may be private, or it may have no caption. Copy the caption and paste it on the Paste text tab, or add the link on the Video tab and paste the caption in the box.',
+        'This Instagram post has no caption or spoken words we can read. It may be private, or it may have no recipe text. Copy the caption and paste it on the Paste text tab, or add the link on the Video tab and paste the caption in the box.',
         422
       );
     }
@@ -787,11 +904,13 @@ export async function importFromInstagram(rawUrl, captionInput = '') {
   const cleanedTitle = (firstLine || `Recipe from Instagram${username ? ` · ${username}` : ''}`).slice(0, 160);
   const ingredientText = draft.ingredients.map((item) => item.name || '').join(' ');
   const total = (draft.prepTime || 0) + (draft.cookTime || 0);
-  const notice = !caption && extraText
-    ? 'We could not read the public Instagram page, so we used the caption you pasted. Check the details and make any edits before saving.'
-    : !draft.ingredients.length
-      ? `We read the Instagram caption${username ? ` from @${username}` : ''}, but could not find a clear ingredient list. Add or edit the ingredients below before saving.`
-      : `Recipe details read from the Instagram caption${username ? ` by @${username}` : ''}. Check the amounts and steps and make any edits before saving.`;
+  const notice = speechUsed && !extraText
+    ? `Recipe details read from the spoken words in the Instagram ${kind === 'p' ? 'post' : 'reel'}${username ? ` by @${username}` : ''}${caption ? ', plus its caption' : ''}. Check the amounts and steps and make any edits before saving.`
+    : !caption && extraText
+      ? 'We could not read the public Instagram page, so we used the caption you pasted. Check the details and make any edits before saving.'
+      : !draft.ingredients.length
+        ? `We read the Instagram caption${username ? ` from @${username}` : ''}, but could not find a clear ingredient list. Add or edit the ingredients below before saving.`
+        : `Recipe details read from the Instagram caption${username ? ` by @${username}` : ''}. Check the amounts and steps and make any edits before saving.`;
   const genericDescription = !draft.description || draft.description === 'A recipe saved for your kitchen.';
   let finalDescription = genericDescription
     ? `A recipe saved from ${username ? `@${username}'s` : 'an'} Instagram ${kind === 'p' ? 'post' : 'reel'}.`
@@ -1062,6 +1181,22 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
   let description = '';
   let pageText = '';
   let captions = '';
+  let mediaUrl = '';
+  let mediaCookie = '';
+
+  async function fetchTikTokPage(targetUrl) {
+    try {
+      const res = await fetchWithTimeout(targetUrl.href, {}, 15000);
+      if (!res.ok) return '';
+      const html = await res.text();
+      // TikTok only sends the video file to a client that carries the page cookies.
+      const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+      mediaCookie = cookies.map((item) => item.split(';')[0]).join('; ');
+      return html;
+    } catch {
+      return '';
+    }
+  }
 
   if (site === 'YouTube' && id) {
     try {
@@ -1100,7 +1235,8 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
       description = decodeHtml(oembed.description || '');
     }
     try {
-      const html = await fetchPage(url.href, 12000);
+      let html = site === 'TikTok' ? await fetchTikTokPage(url) : '';
+      if (!html) html = await fetchPage(url.href, 12000);
       const $ = cheerio.load(html);
       if (!title) title = metaContent($, ['meta[property="og:title"]', 'meta[name="title"]']) || $('title').text();
       if (!image) image = metaContent($, ['meta[property="og:image"]', 'meta[name="twitter:image"]']);
@@ -1109,6 +1245,7 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
       }
       const text = visiblePageText(html);
       if (text.length > (description || '').length) pageText = text.slice(0, 20000);
+      if (!mediaUrl) mediaUrl = findMediaUrl(html);
     } catch {
       if (!oembed && !transcript) {
         throw new ImportError(
@@ -1119,7 +1256,17 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
   }
 
   const captionsUsed = Boolean(captions && captions.length > 20);
-  const recipeText = [transcript, captions, description, pageText].filter(Boolean).join('\n\n');
+  const baseText = [transcript, captions, description, pageText].filter(Boolean).join('\n\n');
+  // No written recipe? Listen to the video sound and use the spoken words.
+  let spoken = '';
+  if (mediaUrl && !transcript) {
+    const quick = baseText ? parseRecipeText(baseText) : null;
+    if (!quick || quick.ingredients.length === 0) {
+      spoken = await transcribeMediaUrl(mediaUrl, mediaCookie ? { headers: { Cookie: mediaCookie, Referer: url.href } } : {});
+    }
+  }
+  const spokenUsed = Boolean(spoken && spoken.length > 20);
+  const recipeText = [baseText, spokenUsed ? spoken : ''].filter(Boolean).join('\n\n');
   const parsed = recipeText ? parseRecipeText(recipeText) : null;
   let cleanedTitle = title
     ? titleCaseFirst(
@@ -1129,6 +1276,7 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
           .trim()
       )
     : '';
+  if (/^(?:tiktok|instagram|youtube|vimeo)\b/i.test(cleanedTitle) || /make your day/i.test(cleanedTitle)) cleanedTitle = '';
   if (cleanedTitle && author) {
     const suffix = cleanedTitle.match(/\s*[|–—-]\s*([^|–—-]{2,40})$/);
     if (suffix && suffix[1].trim().toLowerCase().includes(author.toLowerCase().split(' ')[0])) {
@@ -1148,13 +1296,25 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
   }
 
   const draft = parsed || parseRecipeText('');
+  const spokenLines = spokenUsed
+    ? spoken
+        .split(/(?<=[.!?])\s+|\n+/)
+        .map((line) => line.replace(/\s+/g, ' ').trim())
+        .filter((line) => line.length > 2)
+        .slice(0, 24)
+    : [];
+  const finalSteps = !draft.steps.length && spokenLines.length ? spokenLines : draft.steps;
   const total = (draft.prepTime || 0) + (draft.cookTime || 0);
   const siteLabel = site || host;
   const notice = !hasText
     ? 'We found the video, but no recipe text was listed with it. Paste the description or transcript into the box and extract again, or fill in the recipe below.'
     : !draft.ingredients.length
-      ? 'We read the video details, but could not find a clear ingredient list. Add or edit the ingredients below before saving.'
-      : `Recipe details read from ${siteLabel}${captionsUsed ? ', including the spoken recipe from the video captions' : ''}. Check the amounts and steps and make any edits before saving.`;
+      ? spokenUsed
+        ? finalSteps.length
+          ? 'We read the spoken words from the video and put them in the method steps. Add the ingredients with amounts below before saving.'
+          : 'We read the spoken words from the video, but could not find a clear ingredient list. Add or edit the ingredients below before saving.'
+        : 'We read the video details, but could not find a clear ingredient list. Add or edit the ingredients below before saving.'
+      : `Recipe details read from ${siteLabel}${captionsUsed ? ', including the spoken recipe from the video captions' : spokenUsed ? ', including the spoken words from the video' : ''}. Check the amounts and steps and make any edits before saving.`;
 
   const genericDescription = !draft.description || draft.description === 'A recipe saved for your kitchen.';
   let finalDescription = genericDescription
@@ -1175,7 +1335,7 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
       baseServings: draft.baseServings,
       difficulty: draft.difficulty,
       ingredients: draft.ingredients,
-      steps: draft.steps,
+      steps: finalSteps,
       equipment: draft.equipment,
       tags: draft.tags?.length ? draft.tags : makeTagsFallback(recipeText, draft.category, total),
       sourceType: 'video',
@@ -1225,6 +1385,50 @@ export async function importFromPhoto(dataUrlInput) {
       : parsed.ingredients.length
         ? 'We read the ingredients from your photo. Add the method steps below before saving.'
         : 'We read the method from your photo. Add the ingredients below before saving.'
+  };
+}
+
+export async function importFromPdf(dataUrlInput) {
+  const dataUrl = String(dataUrlInput || '');
+  const match = dataUrl.match(/^data:application\/pdf;base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!match) {
+    throw new ImportError('Choose a PDF file of a recipe first.');
+  }
+  const buffer = Buffer.from(match[1].replace(/\s+/g, ''), 'base64');
+  if (buffer.length < 100) throw new ImportError('That PDF is empty or too small to read.');
+  if (buffer.length > 15 * 1024 * 1024) throw new ImportError('That PDF is too large. Choose one under 15 MB.');
+
+  let text = '';
+  try {
+    const pdfParse = require('pdf-parse/lib/pdf-parse.js');
+    const data = await pdfParse(buffer, { max: 12 });
+    text = String(data?.text || '');
+  } catch (error) {
+    console.error('PDF reader failed:', error?.message || error);
+    throw new ImportError('We could not read that PDF. Try a screenshot or photo of the recipe page instead.', 422);
+  }
+  const cleaned = text.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (cleaned.length < 20) {
+    throw new ImportError('That PDF has no text we can read. It may be a scan. Use a screenshot or photo of the recipe page instead, or the Paste text tab.', 422);
+  }
+  const parsed = parseRecipeText(cleaned);
+  if (!parsed.ingredients.length && !parsed.steps.length) {
+    throw new ImportError('We read the PDF, but could not find a recipe in it. Check the file, or copy the recipe text and paste it instead.');
+  }
+  const { _meta, ...draft } = parsed;
+  const hasBoth = parsed.ingredients.length > 0 && parsed.steps.length > 0;
+  return {
+    draft: {
+      ...draft,
+      sourceType: 'photo',
+      sourceName: 'PDF of a recipe',
+      sourceUrl: ''
+    },
+    notice: hasBoth
+      ? 'Recipe text read from your PDF. Check it and fix any words that look wrong.'
+      : parsed.ingredients.length
+        ? 'We read the ingredients from your PDF. Add the method steps below before saving.'
+        : 'We read the method from your PDF. Add the ingredients below before saving.'
   };
 }
 

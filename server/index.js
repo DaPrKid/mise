@@ -11,6 +11,7 @@ import {
   getUploadsDir,
   uploadsDir,
   normalizeKitchen,
+  normalizeFavoriteSite,
   initialKitchen
 } from './store.js';
 import { catalogRecipes, catalogCollections, cloneCatalogRecipe, DEFAULT_IMAGES } from './seed.js';
@@ -24,7 +25,7 @@ import {
   matchedIngredients,
   suggestionsFor
 } from '../shared/recipeSearch.js';
-import { importFromUrl, importFromVideo, importFromPaste, importFromPhoto, ImportError } from './importer.js';
+import { importFromUrl, importFromVideo, importFromPaste, importFromPhoto, importFromPdf, ImportError } from './importer.js';
 import { findWebRecipes, WebSearchError } from './websearch.js';
 import { transcribeSamples } from './transcribe.js';
 import {
@@ -561,6 +562,7 @@ function stateFor(req) {
     mealPlan: kitchen.mealPlan,
     pantry: kitchen.pantry,
     planShares: kitchen.planShares || [],
+    favoriteSites: kitchen.favoriteSites || [],
     settings: kitchen.settings
   };
 }
@@ -1395,6 +1397,10 @@ app.post('/api/import/photo', asyncRoute(async (req, res) => {
   res.json(await importFromPhoto(req.body?.dataUrl));
 }));
 
+app.post('/api/import/pdf', asyncRoute(async (req, res) => {
+  res.json(await importFromPdf(req.body?.dataUrl));
+}));
+
 app.post('/api/import/transcribe', asyncRoute(async (req, res) => {
   const audio = String(req.body?.audio || '');
   if (!audio) throw new ApiError(400, 'Record or upload a clip first.');
@@ -1419,6 +1425,51 @@ app.get(
     res.json(await findWebRecipes(req.query, kitchen));
   })
 );
+
+/* ------------------------------ Saved websites --------------------------- */
+
+app.get('/api/sites/favorites', (req, res) => {
+  res.json({ favoriteSites: req.kitchen.favoriteSites || [] });
+});
+
+app.post('/api/sites/favorites', (req, res) => {
+  const kitchen = req.kitchen;
+  const now = new Date().toISOString();
+  const entry = normalizeFavoriteSite({ site: req.body?.site, addedAt: now, lastVisitAt: now });
+  if (!entry) throw new ApiError(400, 'Enter a website address, like thecookierookie.com.');
+  kitchen.favoriteSites = Array.isArray(kitchen.favoriteSites) ? kitchen.favoriteSites : [];
+  if (!kitchen.favoriteSites.some((item) => item.site === entry.site)) {
+    if (kitchen.favoriteSites.length >= 30) throw new ApiError(400, 'You can save up to 30 websites.');
+    kitchen.favoriteSites.push(entry);
+    saveStore();
+  }
+  res.json({ favoriteSites: kitchen.favoriteSites });
+});
+
+app.delete('/api/sites/favorites/:site', (req, res) => {
+  const kitchen = req.kitchen;
+  const entry = normalizeFavoriteSite({ site: req.params.site });
+  const site = entry?.site || String(req.params.site || '').toLowerCase();
+  kitchen.favoriteSites = (kitchen.favoriteSites || []).filter((item) => item.site !== site);
+  saveStore();
+  res.json({ favoriteSites: kitchen.favoriteSites });
+});
+
+app.post('/api/sites/favorites/:site/seen', (req, res) => {
+  const kitchen = req.kitchen;
+  const entry = normalizeFavoriteSite({ site: req.params.site });
+  const site = entry?.site || String(req.params.site || '').toLowerCase();
+  let found = false;
+  const now = new Date().toISOString();
+  kitchen.favoriteSites = (kitchen.favoriteSites || []).map((item) => {
+    if (item.site !== site) return item;
+    found = true;
+    return { ...item, lastVisitAt: now };
+  });
+  if (!found) throw new ApiError(404, 'Save this website first, then mark it as seen.');
+  saveStore();
+  res.json({ favoriteSites: kitchen.favoriteSites });
+});
 
 /* ----------------------------- Backup & restore --------------------------- */
 
@@ -1450,6 +1501,7 @@ function buildBackup(kitchen) {
       mealPlan: kitchen.mealPlan,
       pantry: kitchen.pantry,
       planShares: kitchen.planShares || [],
+      favoriteSites: kitchen.favoriteSites || [],
       settings: kitchen.settings
     },
     attachments
@@ -1643,6 +1695,12 @@ function restoreKitchen(rawBackup, db, currentUserId) {
     }
   }
 
+  const favoriteSites = [];
+  for (const raw of (Array.isArray(source.favoriteSites) ? source.favoriteSites : []).slice(0, 30)) {
+    const entry = normalizeFavoriteSite(raw);
+    if (entry && !favoriteSites.some((item) => item.site === entry.site)) favoriteSites.push(entry);
+  }
+
   return {
     recipes,
     cookbooks,
@@ -1650,6 +1708,7 @@ function restoreKitchen(rawBackup, db, currentUserId) {
     mealPlan,
     pantry,
     planShares,
+    favoriteSites,
     settings: { units: source.settings?.units === 'metric' ? 'metric' : 'original' }
   };
 }

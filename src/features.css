@@ -4522,6 +4522,92 @@
   font-weight: 700;
 }
 
+.find-new-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fbf0d2;
+  color: #8a5a0b;
+  font-size: 0.65rem;
+  font-weight: 700;
+}
+
+.find-results-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.find-my-sites .find-ideas-label {
+  color: #8a5a0b;
+}
+
+.find-new-banner {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin-bottom: 14px;
+  padding: 12px 16px;
+  border: 1px solid #ead9a8;
+  border-radius: 16px;
+  background: #fcf6e4;
+  color: var(--ink);
+}
+
+.find-new-banner > svg {
+  flex: none;
+  margin-top: 2px;
+  color: #a8781c;
+}
+
+.find-new-banner > div {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.find-new-banner strong {
+  display: block;
+  font-size: 0.88rem;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.find-new-banner span {
+  color: var(--ink-soft);
+  font-size: 0.78rem;
+}
+
+.field-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.field-top-row .field-label {
+  margin-bottom: 0;
+}
+
+.import-duplicate-banner {
+  border-color: #ead9a8;
+  background: #fcf6e4;
+}
+
+.import-duplicate-banner .import-ready-icon {
+  background: #a8781c;
+  color: #fffdf8;
+}
+
+.import-duplicate-banner .btn {
+  margin-top: 10px;
+}
+
 .find-result-title {
   margin: 0 0 5px;
   font-size: 1.02rem;

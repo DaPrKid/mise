@@ -172,7 +172,12 @@ export const api = {
   importUrl: (url) => request('/api/import/url', { method: 'POST', body: { url } }),
   importVideo: (url, transcript) => request('/api/import/video', { method: 'POST', body: { url, transcript } }),
   importPhoto: (dataUrl) => request('/api/import/photo', { method: 'POST', body: { dataUrl } }),
+  importPdf: (dataUrl) => request('/api/import/pdf', { method: 'POST', body: { dataUrl } }),
   transcribeAudio: (audio) => request('/api/import/transcribe', { method: 'POST', body: { audio } }),
 
-  findWeb: (query = '') => request(`/api/find${query ? `?${query}` : ''}`)
+  findWeb: (query = '') => request(`/api/find${query ? `?${query}` : ''}`),
+
+  addFavoriteSite: (site) => request('/api/sites/favorites', { method: 'POST', body: { site } }),
+  removeFavoriteSite: (site) => request(`/api/sites/favorites/${encodeURIComponent(site)}`, { method: 'DELETE' }),
+  markSiteVisited: (site) => request(`/api/sites/favorites/${encodeURIComponent(site)}/seen`, { method: 'POST', body: {} })
 };

@@ -14,10 +14,12 @@ import {
   Search,
   ShoppingBasket,
   Sparkles,
+  Star,
   X
 } from 'lucide-react';
 import RecipeEditor from '../components/RecipeEditor.jsx';
 import { api } from '../api.js';
+import { findDuplicateRecipe } from '../lib/duplicates.js';
 import {
   FIND_MEALS,
   FIND_DISH_TYPES,
@@ -181,7 +183,11 @@ export default function FindPage() {
   const [imported, setImported] = useState(null);
   const [importingUrl, setImportingUrl] = useState('');
   const [importError, setImportError] = useState(null);
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [seenBusy, setSeenBusy] = useState(false);
 
+  const favoriteSites = data.favoriteSites || [];
+  const favoriteSiteSaved = Boolean(response?.site && favoriteSites.some((item) => item.site === response.site));
   const openShopping = (data.shopping || []).filter((item) => !item.checked);
   const pantry = data.pantry || [];
   const hasSearch = Boolean(queryString);
@@ -353,6 +359,41 @@ export default function FindPage() {
     }
   };
 
+  const toggleFavoriteSite = async (site) => {
+    if (siteBusy || !site) return;
+    setSiteBusy(true);
+    try {
+      if (favoriteSites.some((item) => item.site === site)) {
+        await api.removeFavoriteSite(site);
+        notify(`Removed ${site} from your sites.`);
+      } else {
+        await api.addFavoriteSite(site);
+        notify(`Saved ${site} to your sites. Next time, you will see new recipes from it.`);
+      }
+      await refresh();
+      setNonce((value) => value + 1);
+    } catch (error) {
+      notify(error.message || 'Could not update your saved sites just now.', 'error');
+    } finally {
+      setSiteBusy(false);
+    }
+  };
+
+  const markSiteSeen = async (site) => {
+    if (seenBusy || !site) return;
+    setSeenBusy(true);
+    try {
+      await api.markSiteVisited(site);
+      await refresh();
+      setNonce((value) => value + 1);
+      notify(`${site} marked as seen.`);
+    } catch (error) {
+      notify(error.message || 'Could not mark the site as seen.', 'error');
+    } finally {
+      setSeenBusy(false);
+    }
+  };
+
   const handleImport = async (item) => {
     if (importingUrl) return;
     setImportingUrl(item.url);
@@ -387,6 +428,7 @@ export default function FindPage() {
   };
 
   if (imported) {
+    const duplicate = findDuplicateRecipe(data.recipes, imported.result.draft);
     return (
       <div className="page find-page">
         <div className="detail-topbar">
@@ -404,6 +446,18 @@ export default function FindPage() {
             <p>{imported.result.notice || 'Check the recipe details below and fix anything that looks wrong before saving.'}</p>
           </div>
         </div>
+        {duplicate ? (
+          <div className="import-ready-banner import-duplicate-banner" role="status">
+            <span className="import-ready-icon" aria-hidden="true">
+              <Info size={20} />
+            </span>
+            <div>
+              <strong>You already saved this recipe: {duplicate.title}</strong>
+              <p>Open your saved copy. You can still save another copy below if you want a changed version.</p>
+              <Link className="btn btn-soft btn-sm" to={`/recipes/${duplicate.id}`}>Open saved recipe</Link>
+            </div>
+          </div>
+        ) : null}
         <RecipeEditor
           key={imported.result.draft.sourceUrl || imported.result.draft.title}
           initial={imported.result.draft}
@@ -482,6 +536,26 @@ export default function FindPage() {
             </button>
           ))}
         </div>
+
+        {favoriteSites.length > 0 ? (
+          <div className="find-ideas find-sites find-my-sites" role="group" aria-label="Your saved websites">
+            <span className="find-ideas-label">
+              <Star size={14} aria-hidden="true" />
+              My sites
+            </span>
+            {favoriteSites.map((item) => (
+              <button
+                key={item.site}
+                type="button"
+                className={`filter-pill find-idea ${form.site === item.site ? 'is-active' : ''}`}
+                onClick={() => browseSite({ value: item.site })}
+                disabled={searchLoading}
+              >
+                {item.site}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <div className="find-ideas find-sites" role="group" aria-label="Recipe websites">
           <span className="find-ideas-label">
@@ -771,16 +845,46 @@ export default function FindPage() {
                   )}
                   <p className="find-provider-note">
                     {response.source === 'sitemap'
-                      ? `List source: the website's public sitemap (the page list it gives search engines). Check each recipe before you save it.`
+                      ? `List source: the website's public sitemap (the page list it gives search engines).${response.filters?.length ? ` Choices filter recipe names on the list: ${response.filters.join(', ')}.` : ''} Check each recipe before you save it.`
                       : `Search source: ${response.provider}.${response.site ? ` Showing recipes from ${response.site}.` : ''} Web results change often. Check each recipe before you save it.`}
                     {response.similarTo ? ` Looking for recipes like “${response.similarTo.title}”.` : ''}
                   </p>
                 </div>
-                <button type="button" className="text-action" onClick={clearForm}>
-                  <X size={14} aria-hidden="true" />
-                  Clear choices
-                </button>
+                <div className="find-results-actions">
+                  {response.source === 'sitemap' ? (
+                    <button
+                      type="button"
+                      className={`btn btn-soft btn-sm ${favoriteSiteSaved ? 'is-active' : ''}`}
+                      onClick={() => toggleFavoriteSite(response.site)}
+                      disabled={siteBusy}
+                      aria-pressed={favoriteSiteSaved}
+                    >
+                      <Star size={14} aria-hidden="true" fill={favoriteSiteSaved ? 'currentColor' : 'none'} />
+                      {siteBusy ? 'Saving…' : favoriteSiteSaved ? 'Saved site' : 'Save site'}
+                    </button>
+                  ) : null}
+                  <button type="button" className="text-action" onClick={clearForm}>
+                    <X size={14} aria-hidden="true" />
+                    Clear choices
+                  </button>
+                </div>
               </div>
+
+              {response.source === 'sitemap' && response.favoriteSite && response.newCount > 0 ? (
+                <div className="find-new-banner" role="status">
+                  <Star size={15} aria-hidden="true" />
+                  <div>
+                    <strong>
+                      {response.newCount.toLocaleString()} new {response.newCount === 1 ? 'recipe' : 'recipes'} from {response.site} since your last visit.
+                    </strong>
+                    <span>New ones have a “New” tag.</span>
+                  </div>
+                  <button type="button" className="btn btn-soft btn-sm" onClick={() => markSiteSeen(response.site)} disabled={seenBusy}>
+                    <Check size={14} aria-hidden="true" />
+                    {seenBusy ? 'Saving…' : 'Mark as seen'}
+                  </button>
+                </div>
+              ) : null}
 
               {response.results.length === 0 ? (
                 <div className="find-empty">
@@ -807,6 +911,12 @@ export default function FindPage() {
                               <span className="find-saved-pill">
                                 <Check size={12} aria-hidden="true" />
                                 In your kitchen
+                              </span>
+                            ) : null}
+                            {item.isNew ? (
+                              <span className="find-new-pill">
+                                <Sparkles size={12} aria-hidden="true" />
+                                New
                               </span>
                             ) : null}
                           </div>
