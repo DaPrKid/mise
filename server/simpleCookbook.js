@@ -5,6 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import dinnersOne from './simple-extra/dinners-one.js';
+import dinnersTwo from './simple-extra/dinners-two.js';
+import mainsOne from './simple-extra/mains-one.js';
+import mainsTwo from './simple-extra/mains-two.js';
+import proteins from './simple-extra/proteins.js';
+import everyday from './simple-extra/everyday.js';
 
 const SIMPLE_SOURCE_NAME = 'mise kitchen';
 const SIMPLE_SOURCE_URL = '';
@@ -71,7 +77,7 @@ function listItemFor(def) {
   };
 }
 
-const DEFINITIONS = [
+const CORE_DEFINITIONS = [
   /* ------------------------------- Breakfast ------------------------------ */
   {
     slug: 'simple-pancakes',
@@ -1008,6 +1014,18 @@ const DEFINITIONS = [
   }
 ];
 
+// Extra recipes give more choices where the first list was thin, with the most for dinners and main dishes.
+const EXTRA_DEFINITIONS = [
+  ...dinnersOne,
+  ...dinnersTwo,
+  ...mainsOne,
+  ...mainsTwo,
+  ...proteins,
+  ...everyday
+];
+
+const DEFINITIONS = [...CORE_DEFINITIONS, ...EXTRA_DEFINITIONS];
+
 const SIMPLE_SOURCE_BASE = '/cookbooks/published/simple-recipes?recipe=';
 
 const DRAFT_BY_URL = new Map(DEFINITIONS.map((def) => [draftFor(def).sourceUrl, draftFor(def)]));
@@ -1024,7 +1042,7 @@ export const SIMPLE_COOKBOOK_META = {
   id: 'simple-recipes',
   title: 'Simple Recipes',
   author: SIMPLE_SOURCE_NAME,
-  description: 'Easy recipes with few ingredients and clear steps. Two simple recipes for every type of food, from Breakfast to Main dishes.',
+  description: 'Easy recipes with few ingredients and clear steps. Many simple recipes for every type of food, with lots of dinners and main dishes.',
   sourceName: 'mise',
   sourceUrl: SIMPLE_SOURCE_URL,
   accent: '#3f7a5a',
