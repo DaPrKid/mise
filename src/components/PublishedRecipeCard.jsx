@@ -50,10 +50,14 @@ export default function PublishedRecipeCard({
             In your kitchen
           </span>
         ) : null}
-        <a className="published-original-link" href={link} target="_blank" rel="noopener noreferrer">
-          Original page
-          <ExternalLink size={12} aria-hidden="true" />
-        </a>
+        {recipe.builtin ? (
+          <span className="published-original-link">Simple recipe</span>
+        ) : (
+          <a className="published-original-link" href={link} target="_blank" rel="noopener noreferrer">
+            Original page
+            <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        )}
       </div>
     </article>
   );

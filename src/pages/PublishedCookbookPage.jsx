@@ -424,10 +424,12 @@ export default function PublishedCookbookPage() {
               <Users size={16} aria-hidden="true" />
               {cookbook.author}
             </span>
-            <a href={cookbook.sourceUrl} target="_blank" rel="noopener noreferrer" className="published-source-link">
-              Visit {cookbook.sourceName}
-              <ExternalLink size={14} aria-hidden="true" />
-            </a>
+            {cookbook.sourceUrl && !cookbook.builtin ? (
+              <a href={cookbook.sourceUrl} target="_blank" rel="noopener noreferrer" className="published-source-link">
+                Visit {cookbook.sourceName}
+                <ExternalLink size={14} aria-hidden="true" />
+              </a>
+            ) : null}
           </div>
           {cookbook.tags?.length ? (
             <div className="published-tag-row">
@@ -623,12 +625,12 @@ export default function PublishedCookbookPage() {
         error={previewError}
         recipe={previewRecipe}
         notice={preview?.notice || ''}
-        originalUrl={selected?.url || ''}
+        originalUrl={selected?.builtin ? '' : selected?.url || ''}
         savedRecipe={selectedSaved}
         saving={saving}
         onSave={handleSave}
         onRetry={retryPreview}
-        onUsePaste={handleUsePaste}
+        onUsePaste={selected?.builtin ? undefined : handleUsePaste}
       />
     </div>
   );

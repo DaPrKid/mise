@@ -9,6 +9,7 @@ import { siteSitemap } from './websearch.js';
 import { importFromUrl } from './importer.js';
 import { decodeHtml } from './parsers.js';
 import { dataDir } from './store.js';
+import { getSimpleRecipeDraft, simpleRecipeList, SIMPLE_COOKBOOK_META } from './simpleCookbook.js';
 
 export class PublishedError extends Error {
   constructor(message, status = 502) {
@@ -58,6 +59,7 @@ export const PUBLISHED_TAGS = [
 ];
 
 const COOKBOOK_TAGS = {
+  'simple-recipes': ['Budget & meal prep'],
   'mary-berry': ['British', 'Baking & desserts'],
   'paul-hollywood': ['British', 'Baking & desserts', 'Bread'],
   'ina-garten': ['American', 'Dinner'],
@@ -593,7 +595,8 @@ function mixCookbooks(classic, world) {
   return out;
 }
 
-const COOKBOOKS = mixCookbooks(CLASSIC_COOKBOOKS, WORLD_COOKBOOKS);
+// The built-in simple cookbook comes first, so it is easy to find on the cookbooks page.
+const COOKBOOKS = [SIMPLE_COOKBOOK_META, ...mixCookbooks(CLASSIC_COOKBOOKS, WORLD_COOKBOOKS)];
 
 const IN_SHORT_FORMS = new Set([
   'cocktails',
@@ -646,6 +649,11 @@ const FOOD_TYPE_RULES = [
 ];
 
 function foodTypesFor(recipe) {
+  // Built-in recipes carry their own food types, so every type has the recipes we chose for it.
+  if (Array.isArray(recipe?.types) && recipe.types.length) {
+    const known = recipe.types.filter((name) => FOOD_TYPE_RULES.some(([typeName]) => typeName === name));
+    if (known.length) return known;
+  }
   const titleText = `${recipe?.title || ''} ${recipe?.category || ''}`;
   // The title and the source category are the strongest clues. Use the description only when they give no type.
   // This stops words like "sweet peppers" or "sweet iced tea" from naming a taco or a drink as a dessert.
@@ -665,7 +673,8 @@ function publicMeta(item) {
     sourceName: item.sourceName,
     sourceUrl: item.sourceUrl,
     accent: item.accent,
-    tags: COOKBOOK_TAGS[item.id] || []
+    tags: COOKBOOK_TAGS[item.id] || [],
+    builtin: item.kind === 'simple'
   };
 }
 
@@ -1033,6 +1042,7 @@ async function loadRecipes(cookbook) {
   else if (cookbook.kind === 'ottolenghi') recipes = await ottolenghiRecipes();
   else if (cookbook.kind === 'kingarthur') recipes = await kingArthurRecipes();
   else if (cookbook.kind === 'wp') recipes = await wpRecipes(cookbook);
+  else if (cookbook.kind === 'simple') recipes = simpleRecipeList.map((recipe) => ({ ...recipe, types: [...recipe.types] }));
   else recipes = [];
   if (!recipes.length) {
     throw new PublishedError(`No recipes from ${cookbook.sourceName} could be loaded right now. Try again later.`, 502);
@@ -1192,6 +1202,18 @@ export async function getPublishedRecipe(id, rawUrl, options = {}) {
   const listed = recipes.find((recipe) => publishedUrlKey(recipe.url) === targetKey);
   if (!listed) throw new PublishedError('Choose a recipe from this cookbook.', 400);
 
+  // Built-in recipes already hold their full ingredients and method. No outside page is needed.
+  if (cookbook.kind === 'simple') {
+    const draft = getSimpleRecipeDraft(listed.url);
+    if (!draft) throw new PublishedError('Recipe not found.', 404);
+    return {
+      cookbookId: cookbook.id,
+      url: listed.url,
+      recipe: { ...draft, title: cleanRecipeTitle(draft.title) },
+      notice: ''
+    };
+  }
+
   const cached = previewCache.get(listed.url);
   if (cached && Date.now() - cached.time < PREVIEW_TTL_MS) return cached.result;
   if (previewInflight.has(listed.url)) return previewInflight.get(listed.url);
@@ -1296,6 +1318,7 @@ export async function searchPublishedCookbooks({ q = '', tag = '', hideSaved = f
         category: recipe.category || '',
         description: recipe.description || '',
         types: recipeTypes,
+        builtin: Boolean(recipe.builtin),
         saved
       });
     }

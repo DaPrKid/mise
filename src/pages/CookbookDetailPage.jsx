@@ -548,7 +548,7 @@ export default function CookbookDetailPage() {
                   key={item.url}
                   recipe={item}
                   saved={Boolean(savedByUrl.get(urlKey(item.url)))}
-                  originalUrl={item.url}
+                  originalUrl={item.builtin ? '' : item.url}
                   onOpen={openPublishedPreview}
                 />
               ))}
@@ -731,14 +731,14 @@ export default function CookbookDetailPage() {
         error={pubPreview?.error || ''}
         recipe={pubPreview?.recipe || null}
         notice={pubPreview?.notice || ''}
-        originalUrl={pubPreview?.item?.url || ''}
+        originalUrl={pubPreview?.item?.builtin ? '' : pubPreview?.item?.url || ''}
         savedRecipe={
           pubPreview ? savedByUrl.get(urlKey(pubPreview.item.url)) || null : null
         }
         saving={savingPub}
         onSave={savePublishedToCookbook}
         onRetry={retryPublishedPreview}
-        onUsePaste={handlePublishedPaste}
+        onUsePaste={pubPreview?.item?.builtin ? undefined : handlePublishedPaste}
       />
     </div>
   );

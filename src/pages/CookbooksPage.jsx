@@ -690,12 +690,12 @@ export default function CookbooksPage() {
         error={pubPreview?.error || ''}
         recipe={pubPreview?.recipe || null}
         notice={pubPreview?.notice || ''}
-        originalUrl={pubPreview?.item?.url || ''}
+        originalUrl={pubPreview?.item?.builtin ? '' : pubPreview?.item?.url || ''}
         savedRecipe={previewSaved || null}
         saving={savingPreview}
         onSave={savePublishedPreview}
         onRetry={retryPublishedPreview}
-        onUsePaste={handlePublishedPaste}
+        onUsePaste={pubPreview?.item?.builtin ? undefined : handlePublishedPaste}
       />
 
       <CookbookModal open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleCreate} />
