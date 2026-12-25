@@ -131,7 +131,18 @@ export const api = {
     request(`/api/recipes/${id}/save`, { method: 'POST', body: { cookbookId } }),
 
   publishedCookbooks: () => request('/api/published/cookbooks'),
-  publishedCookbook: (id) => request(`/api/published/cookbooks/${encodeURIComponent(id)}`),
+  publishedCookbook: (id, { page = 0, type = '' } = {}) => {
+    const params = new URLSearchParams();
+    if (Number(page) > 0) params.set('page', String(page));
+    if (type) params.set('type', type);
+    const query = params.toString();
+    return request(`/api/published/cookbooks/${encodeURIComponent(id)}${query ? `?${query}` : ''}`);
+  },
+  refreshPublishedCookbook: (id, { page = 0, type = '' } = {}) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/refresh`, {
+      method: 'POST',
+      body: { page, type }
+    }),
   publishedRecipe: (id, url) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),
   savePublishedRecipe: (id, url, options = {}) =>

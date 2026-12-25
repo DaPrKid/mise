@@ -32,6 +32,8 @@ import { findWebRecipes, siteSitemap, WebSearchError } from './websearch.js';
 import {
   listPublishedCookbooks,
   getPublishedCookbook,
+  getPublishedCookbookPool,
+  refreshPublishedCookbook,
   getPublishedRecipe,
   summarizeFollows,
   searchPublishedCookbooks,
@@ -1045,28 +1047,43 @@ app.get(
   })
 );
 
+async function publishedDetailFor(req, id, { page = 0, type = '', refresh = false } = {}) {
+  const kitchen = req.kitchen;
+  const favorite = (kitchen.favoriteCookbooks || []).find((item) => item.id === String(id || '').trim()) || null;
+  const seenUrls = favorite?.knownUrls || null;
+  const cookbook = refresh
+    ? await refreshPublishedCookbook(id, { page, type, seenUrls })
+    : await getPublishedCookbook(id, { page, type, seenUrls });
+  const ownCopy = kitchen.cookbooks.find((item) => item.publishedSource?.cookbookId === cookbook.id) || null;
+  return {
+    ...cookbook,
+    followed: Boolean(favorite),
+    lastVisitAt: favorite?.lastVisitAt || null,
+    ownCookbookId: ownCopy?.id || null
+  };
+}
+
 app.get(
   '/api/published/cookbooks/:id',
   asyncRoute(async (req, res) => {
-    const kitchen = req.kitchen;
-    const cookbook = await getPublishedCookbook(req.params.id);
-    const favorite = (kitchen.favoriteCookbooks || []).find((item) => item.id === cookbook.id) || null;
-    const seen = favorite ? new Set((favorite.knownUrls || []).map(publishedUrlKey)) : null;
-    const recipes = cookbook.recipes.map((recipe) => ({
-      ...recipe,
-      isNew: Boolean(seen && seen.size && !seen.has(publishedUrlKey(recipe.url)))
-    }));
-    const ownCopy = kitchen.cookbooks.find((item) => item.publishedSource?.cookbookId === cookbook.id) || null;
-    res.json({
-      cookbook: {
-        ...cookbook,
-        recipes,
-        followed: Boolean(favorite),
-        newCount: recipes.filter((recipe) => recipe.isNew).length,
-        lastVisitAt: favorite?.lastVisitAt || null,
-        ownCookbookId: ownCopy?.id || null
-      }
+    const cookbook = await publishedDetailFor(req, req.params.id, {
+      page: req.query.page,
+      type: req.query.type
     });
+    res.json({ cookbook });
+  })
+);
+
+// Reads the source again and returns the next page. The page number and type filter are optional.
+app.post(
+  '/api/published/cookbooks/:id/refresh',
+  asyncRoute(async (req, res) => {
+    const cookbook = await publishedDetailFor(req, req.params.id, {
+      page: req.body?.page,
+      type: req.body?.type || '',
+      refresh: true
+    });
+    res.json({ cookbook });
   })
 );
 
@@ -1079,7 +1096,7 @@ app.post(
     kitchen.favoriteCookbooks = Array.isArray(kitchen.favoriteCookbooks) ? kitchen.favoriteCookbooks : [];
     let knownUrls = [];
     try {
-      const cookbook = await getPublishedCookbook(meta.id);
+      const cookbook = await getPublishedCookbookPool(meta.id);
       knownUrls = cookbook.recipes.map((recipe) => recipe.url).slice(0, 400);
     } catch {
       knownUrls = [];
@@ -1115,7 +1132,7 @@ app.post(
     if (!entry) throw new ApiError(404, 'Follow this cookbook first, then mark it as seen.');
     let knownUrls = entry.knownUrls || [];
     try {
-      const cookbook = await getPublishedCookbook(entry.id);
+      const cookbook = await getPublishedCookbookPool(entry.id);
       knownUrls = cookbook.recipes.map((recipe) => recipe.url).slice(0, 400);
     } catch {
       // Keep the old list when the source cannot be read right now.
@@ -1138,7 +1155,7 @@ app.post(
     if (existing) return res.json({ cookbook: existing, existing: true });
     let recipes = [];
     try {
-      recipes = (await getPublishedCookbook(meta.id)).recipes;
+      recipes = (await getPublishedCookbookPool(meta.id)).recipes;
     } catch {
       recipes = [];
     }

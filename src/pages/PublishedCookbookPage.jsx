@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Users
@@ -51,10 +52,14 @@ export default function PublishedCookbookPage() {
   const [followBusy, setFollowBusy] = useState(false);
   const [seenBusy, setSeenBusy] = useState(false);
   const [shelfBusy, setShelfBusy] = useState(false);
+  const [foodType, setFoodType] = useState('');
+  const [typeBusy, setTypeBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     let active = true;
     setState({ loading: true, error: '', cookbook: null });
+    setFoodType('');
     api
       .publishedCookbook(id)
       .then((response) => {
@@ -258,6 +263,49 @@ export default function PublishedCookbookPage() {
     }
   };
 
+  const applyCookbook = (nextCookbook) => {
+    setState((previous) => ({ ...previous, error: '', cookbook: nextCookbook }));
+    if (nextCookbook?.type !== undefined) setFoodType(nextCookbook.type || '');
+  };
+
+  const handleTypeChange = async (value) => {
+    if (!cookbook || typeBusy || refreshing) return;
+    setFoodType(value);
+    setTypeBusy(true);
+    try {
+      const response = await api.publishedCookbook(id, { page: 0, type: value });
+      applyCookbook(response.cookbook);
+    } catch (error) {
+      setFoodType(cookbook.type || '');
+      notify(error.message || 'Could not filter this cookbook just now.', 'error');
+    } finally {
+      setTypeBusy(false);
+    }
+  };
+
+  const handleRefresh = async () => {
+    if (!cookbook || refreshing) return;
+    setRefreshing(true);
+    try {
+      const current = cookbook.page ?? 0;
+      const count = cookbook.pageCount ?? 1;
+      const nextPage = count > 1 ? (current + 1) % count : 0;
+      const response = await api.refreshPublishedCookbook(id, { page: nextPage, type: foodType });
+      applyCookbook(response.cookbook);
+      if (response.cookbook.stale) {
+        notify('The source site did not answer. Showing the recipes saved on this server.');
+      } else if (count > 1) {
+        notify(`Refreshed. Showing page ${response.cookbook.page + 1} of ${response.cookbook.pageCount}.`);
+      } else {
+        notify('Cookbook refreshed.');
+      }
+    } catch (error) {
+      notify(error.message || 'Could not refresh this cookbook just now.', 'error');
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   if (state.loading) {
     return (
       <div className="page">
@@ -330,7 +378,8 @@ export default function PublishedCookbookPage() {
           <div className="cookbook-hero-meta">
             <span>
               <BookOpen size={16} aria-hidden="true" />
-              {recipes.length} {recipes.length === 1 ? 'recipe' : 'recipes'}
+              {cookbook.totalRecipes ?? recipes.length} {(cookbook.totalRecipes ?? recipes.length) === 1 ? 'recipe' : 'recipes'}
+              {foodType ? ` in ${foodType}` : ''}
             </span>
             <span>
               <Users size={16} aria-hidden="true" />
@@ -380,6 +429,19 @@ export default function PublishedCookbookPage() {
               )}
               {followBusy ? 'Saving…' : cookbook.followed ? 'Following' : 'Follow cookbook'}
             </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-lg"
+              onClick={handleRefresh}
+              disabled={refreshing || typeBusy}
+            >
+              {refreshing ? (
+                <LoaderCircle size={17} className="spin" aria-hidden="true" />
+              ) : (
+                <RefreshCw size={17} aria-hidden="true" />
+              )}
+              {refreshing ? 'Refreshing…' : 'Refresh recipes'}
+            </button>
           </div>
         </div>
       </section>
@@ -401,10 +463,50 @@ export default function PublishedCookbookPage() {
         </div>
       ) : null}
 
+      {cookbook.foodTypes?.length ? (
+        <div className="published-filter-panel published-recipe-filter" role="group" aria-label="Filter recipes by type of food">
+          <label className="published-filter-field" htmlFor="published-recipe-type">
+            <span className="published-filter-label">
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              Filter by type of food
+            </span>
+            <select
+              id="published-recipe-type"
+              className="input select published-type-select"
+              value={foodType}
+              onChange={(event) => handleTypeChange(event.target.value)}
+              disabled={typeBusy || refreshing}
+            >
+              <option value="">All types of food</option>
+              {cookbook.foodTypes.map((item) => (
+                <option key={item.name} value={item.name}>
+                  {item.name} ({item.count})
+                </option>
+              ))}
+            </select>
+          </label>
+          {typeBusy ? (
+            <span className="published-filter-busy">
+              <LoaderCircle size={14} className="spin" aria-hidden="true" />
+              Filtering…
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="results-bar published-bar">
         <p>
-          <strong>{filtered.length}</strong> {filtered.length === 1 ? 'recipe' : 'recipes'} to look at. Nothing is saved
-          until you choose it.
+          <strong>{filtered.length}</strong> {filtered.length === 1 ? 'recipe' : 'recipes'}
+          {query.trim() || hideSaved ? ' after your filters' : ''} to look at
+          {cookbook.pageCount > 1 ? (
+            <span className="published-page-info">
+              {' '}
+              · Page {cookbook.page + 1} of {cookbook.pageCount} ({cookbook.totalRecipes}{' '}
+              {cookbook.totalRecipes === 1 ? 'recipe' : 'recipes'}
+              {foodType ? ` in ${foodType}` : ''})
+            </span>
+          ) : null}
+          . Nothing is saved until you choose it.
           {updatedText ? (
             <span className={`published-updated ${cookbook.stale ? 'is-stale' : ''}`}>
               {' '}
@@ -459,16 +561,17 @@ export default function PublishedCookbookPage() {
           </span>
           <p className="eyebrow">No matches</p>
           <h2>No recipes match that search.</h2>
-          <p>Try a different word, or clear the search and filters to see all recipes again.</p>
+          <p>Try another type of food, a different word, or clear the search and filters to see more recipes.</p>
           <button
             type="button"
             className="btn btn-soft"
             onClick={() => {
               setQuery('');
               setHideSaved(false);
+              if (foodType) handleTypeChange('');
             }}
           >
-            Clear search
+            Clear search and filters
           </button>
         </div>
       )}

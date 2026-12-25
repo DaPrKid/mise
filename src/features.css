@@ -5930,3 +5930,95 @@
   color: var(--ink-soft);
   line-height: 1.45;
 }
+
+/* Food-type filter panels and refresh controls for author cookbooks */
+.published-filter-panel {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 14px 20px;
+  margin: 12px 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.published-recipe-filter {
+  margin-top: 18px;
+}
+
+.published-filter-field {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 360px;
+  min-width: 0;
+}
+
+.published-filter-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.published-type-select {
+  width: 100%;
+  min-width: 200px;
+  background-color: var(--surface);
+  color: var(--ink);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.published-filter-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 10px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.published-filter-panel .published-hide-saved {
+  padding-bottom: 10px;
+}
+
+.published-filter-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 12px;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+}
+
+.published-filter-note .text-action {
+  padding: 0;
+}
+
+.published-page-info {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+@media (max-width: 720px) {
+  .published-filter-panel {
+    align-items: stretch;
+  }
+
+  .published-filter-field {
+    max-width: none;
+  }
+
+  .published-filter-panel .published-hide-saved,
+  .published-filter-busy {
+    padding-bottom: 0;
+  }
+}

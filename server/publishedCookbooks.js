@@ -27,6 +27,11 @@ const BROWSER_HEADERS = {
 const LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const PREVIEW_TTL_MS = 2 * 60 * 60 * 1000;
 
+// Each source loads a larger pool once. The cookbook page shows a page at a time,
+// and Refresh moves to the next page of recipes and reads the source again.
+const PUBLISHED_POOL_LIMIT = 96;
+const PUBLISHED_PAGE_SIZE = 12;
+
 // Food and cuisine labels that people can use to filter cookbooks and search across them.
 export const PUBLISHED_TAGS = [
   'Baking & desserts',
@@ -168,7 +173,7 @@ const bbcChef = (id, title, author, description, slug, accent) => ({
 });
 
 // Cooks who publish recipes on their own WordPress site. We read their post list from the site's public news feed.
-const wpCookbook = ({ id, title, author, description, sourceName, host, accent, categories, categoriesExclude, limit = 24 }) => ({
+const wpCookbook = ({ id, title, author, description, sourceName, host, accent, categories, categoriesExclude, limit = PUBLISHED_POOL_LIMIT, contentImages = false }) => ({
   id,
   title,
   author,
@@ -180,7 +185,8 @@ const wpCookbook = ({ id, title, author, description, sourceName, host, accent, 
   host,
   categories,
   categoriesExclude,
-  limit
+  limit,
+  contentImages
 });
 
 const CLASSIC_COOKBOOKS = [
@@ -454,7 +460,8 @@ const WORLD_COOKBOOKS = [
     description: 'Sourdough breads, bagels and whole-grain bakes for home bakers.',
     sourceName: 'The Perfect Loaf',
     host: 'theperfectloaf.com',
-    accent: '#8a6a45'
+    accent: '#8a6a45',
+    contentImages: true
   }),
   wpCookbook({
     id: 'love-and-lemons',
@@ -484,7 +491,8 @@ const WORLD_COOKBOOKS = [
     sourceName: 'Smitten Kitchen',
     host: 'smittenkitchen.com',
     accent: '#b0563e',
-    categories: '400230'
+    categories: '400230',
+    contentImages: true
   }),
   wpCookbook({
     id: 'korean-bapsang',
@@ -615,6 +623,33 @@ const listInfo = new Map();
 const listInflight = new Map();
 const previewCache = new Map();
 const previewInflight = new Map();
+
+// Order here is the order of the food-type filter. Each recipe can have more than one type.
+const FOOD_TYPE_RULES = [
+  ['Breakfast', /\b(breakfast|brunch|pancake|waffle|omelet|omelette|frittata|porridge|granola|muffin|scone|bagel|cinnamon roll|french toast|hash brown|shakshuka|eggs?)\b/i],
+  ['Soups', /\b(soup|broth|bisque|chowder|gazpacho|ramen|pho)\b/i],
+  ['Salads', /\b(salads?|slaw|dressings?)\b/i],
+  ['Sides', /\b(side dishes?|sides?|stuffings?|accompaniments?)\b/i],
+  ['Bread', /\b(breads?|sourdough|loaf|loaves|baguette|brioche|focaccia|rolls?|flatbread|pita|naan|challah|rye|ciabatta|pretzels?|croissants?)\b/i],
+  ['Desserts', /\b(desserts?|cakes?|cookies?|biscuits?|brownies?|pudding|tarts?|cheesecakes?|ice creams?|sorbets?|custards?|crumbles?|sweets?|truffles?|fudges?|flans?|tiramisu|mousses?|cupcakes?|doughnuts?|donuts?|shortbreads?|macarons?|pavlova|trifles?|(?:apple|cherry|pumpkin|pecan|lemon|chocolate|banana|berry|blueberry|strawberry|peach|key lime|mince)\s+pie)\b/i],
+  ['Baking', /\b(bake|baking|baked|dough|pastry|croissant|cake|cookies?|cupcakes?|muffins?|scones?|brownies?|biscuits?|breads?|loaves|sourdough)\b/i],
+  ['Pasta', /\b(pasta|spaghetti|penne|rigatoni|lasagn|fettuccine|linguine|macaroni|gnocchi|ravioli|orzo|risotto|noodles?)\b/i],
+  ['Seafood', /\b(fish|salmon|tuna|cod|shrimp|prawns?|shellfish|mussels?|clams?|oysters?|crab|lobster|squid|calamari|scallops?|anchov|sardine)\b/i],
+  ['BBQ', /\b(bbq|barbecue|grill(?:ed|ing)?|smok(?:ed|er)|brisket|ribs|pulled pork|wings)\b/i],
+  ['Chicken', /\b(chicken|turkey|duck)\b/i],
+  ['Lunch', /\b(lunch|sandwich|wrap|panini|burger|toastie|tacos?|burritos?|quesadilla|fajitas?|enchiladas?)\b/i],
+  ['Dinner', /\b(dinner|supper|roast|stew|curry|casserole|stir[- ]?fry|pie|braise|mains?|entree|main course|main dish)\b/i],
+  ['Snacks', /\b(snack|appetizer|starter|dip|hummus|spread|nachos|popcorn|bruschetta|fries|finger food|canap)\b/i],
+  ['Drinks', /\b(drink|cocktail|mocktail|smoothie|juice|lemonade|tea|coffee|latte|hot chocolate|milkshake|punch|sangria|cider)\b/i],
+  ['Vegetarian', /\b(vegetarian|vegan|veggie|tofu|chickpeas?|lentils?|beans?|vegetables?|mushrooms?|cauliflower|broccoli|spinach|eggplant|aubergine|paneer|halloumi|carrots?|potatoes?|tomatoes?|peppers?|zucchini|courgette|squash|cabbage|kale|peas?|avocado)\b/i],
+  ['Main dishes', /(?!)/]
+];
+
+function foodTypesFor(recipe) {
+  const text = `${recipe?.title || ''} ${recipe?.category || ''} ${recipe?.description || ''}`;
+  const types = FOOD_TYPE_RULES.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
+  return types.length ? types : ['Main dishes'];
+}
 
 function publicMeta(item) {
   return {
@@ -804,7 +839,7 @@ async function inaRecipes() {
 
 async function sallyRecipes() {
   const endpoint =
-    'https://sallysbakingaddiction.com/wp-json/wp/v2/posts?per_page=30&categories_exclude=153&_fields=link,title,yoast_head_json,categories';
+    'https://sallysbakingaddiction.com/wp-json/wp/v2/posts?per_page=100&categories_exclude=153&_fields=link,title,yoast_head_json,categories';
   // This site's firewall blocks browser-like requests on the JSON endpoint, so ask for JSON only.
   const body = await readText(endpoint, 20000, { Accept: 'application/json,text/html' });
   let posts;
@@ -838,7 +873,7 @@ async function sallyRecipes() {
       category: '',
       description: description.slice(0, 240)
     });
-    if (items.length >= 24) break;
+    if (dedupeRecipes(items).length >= PUBLISHED_POOL_LIMIT) break;
   }
   return dedupeRecipes(items);
 }
@@ -859,9 +894,12 @@ function isListPost(title) {
 }
 
 async function wpPostList(cookbook, useFilter, limit) {
+  const fields = ['link', 'title', 'excerpt', 'yoast_head_json', 'categories', '_embedded'];
+  // A few sites keep their photo inside the post body, not in the featured image.
+  if (cookbook.contentImages) fields.push('content');
   const params = new URLSearchParams({
-    per_page: '50',
-    _fields: 'link,title,excerpt,content,yoast_head_json,categories,_embedded',
+    per_page: '100',
+    _fields: fields.join(','),
     _embed: 'wp:featuredmedia'
   });
   if (useFilter && cookbook.categories) params.set('categories', cookbook.categories);
@@ -899,7 +937,7 @@ async function wpPostList(cookbook, useFilter, limit) {
     items.push({
       title: title.slice(0, 160),
       url: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
-      image: cleanImageUrl(image) || imageFromHtml(post?.content?.rendered),
+      image: cleanImageUrl(image) || (cookbook.contentImages ? imageFromHtml(post?.content?.rendered) : ''),
       category: '',
       description: description.slice(0, 240)
     });
@@ -909,7 +947,7 @@ async function wpPostList(cookbook, useFilter, limit) {
 }
 
 async function wpRecipes(cookbook) {
-  const limit = cookbook.limit || 24;
+  const limit = cookbook.limit || PUBLISHED_POOL_LIMIT;
   const hasFilter = Boolean(cookbook.categories || cookbook.categoriesExclude);
   let items = await wpPostList(cookbook, hasFilter, limit);
   // If a site changes its category numbers, still show its latest recipes.
@@ -957,7 +995,7 @@ async function ottolenghiRecipes() {
         description: ''
       };
     },
-    24
+    PUBLISHED_POOL_LIMIT
   );
 }
 
@@ -978,7 +1016,7 @@ async function kingArthurRecipes() {
         description: ''
       };
     },
-    24
+    PUBLISHED_POOL_LIMIT
   );
 }
 
@@ -1058,16 +1096,72 @@ export function listPublishedCookbooks() {
   return COOKBOOKS.map(publicMeta);
 }
 
-export async function getPublishedCookbook(id) {
-  const cookbook = findCookbook(id);
-  const recipes = await recipesFor(cookbook);
+function publishedPage(cookbook, pool, { page = 0, type = '', seenUrls = null } = {}) {
+  const typeCounts = new Map();
+  for (const recipe of pool) {
+    for (const name of foodTypesFor(recipe)) typeCounts.set(name, (typeCounts.get(name) || 0) + 1);
+  }
+  const foodTypes = FOOD_TYPE_RULES.map(([name]) => ({ name, count: typeCounts.get(name) || 0 })).filter(
+    (item) => item.count > 0
+  );
+  const wantedType = String(type || '').trim();
+  const activeType = foodTypes.some((item) => item.name === wantedType) ? wantedType : '';
+  const chosen = activeType ? pool.filter((recipe) => foodTypesFor(recipe).includes(activeType)) : pool;
+  const pageCount = Math.max(1, Math.ceil(chosen.length / PUBLISHED_PAGE_SIZE));
+  const safePage = Math.min(Math.max(0, Math.floor(Number(page) || 0)), pageCount - 1);
+  const start = safePage * PUBLISHED_PAGE_SIZE;
+  const seen = Array.isArray(seenUrls) ? new Set(seenUrls.map(publishedUrlKey).filter(Boolean)) : null;
+  const isNewFor = (recipe) => Boolean(seen && seen.size && !seen.has(publishedUrlKey(recipe.url)));
+  const recipes = chosen.slice(start, start + PUBLISHED_PAGE_SIZE).map((recipe) => ({
+    ...recipe,
+    types: foodTypesFor(recipe),
+    isNew: isNewFor(recipe)
+  }));
   const info = listInfo.get(cookbook.id) || {};
   return {
     ...publicMeta(cookbook),
     recipes,
+    totalRecipes: chosen.length,
+    allRecipesCount: pool.length,
+    page: safePage,
+    pageCount,
+    pageSize: PUBLISHED_PAGE_SIZE,
+    type: activeType,
+    foodTypes,
+    newCount: seen && seen.size ? pool.filter((recipe) => !seen.has(publishedUrlKey(recipe.url))).length : 0,
     updatedAt: info.updatedAt || '',
     stale: Boolean(info.stale)
   };
+}
+
+// One page of a published cookbook, with an optional food-type filter and new-recipe marks.
+export async function getPublishedCookbook(id, options = {}) {
+  const cookbook = findCookbook(id);
+  const pool = await recipesFor(cookbook);
+  return publishedPage(cookbook, pool, options);
+}
+
+// The full recipe pool for server tasks such as follow lists, seen marks and shelf copies.
+export async function getPublishedCookbookPool(id) {
+  const cookbook = findCookbook(id);
+  const pool = await recipesFor(cookbook);
+  const info = listInfo.get(cookbook.id) || {};
+  return {
+    ...publicMeta(cookbook),
+    recipes: pool,
+    updatedAt: info.updatedAt || '',
+    stale: Boolean(info.stale)
+  };
+}
+
+// Reads the source again, replaces the saved pool, then returns the asked page.
+// If the source cannot be read, the last good pool stays and stale is true.
+export async function refreshPublishedCookbook(id, options = {}) {
+  const cookbook = findCookbook(id);
+  listCache.delete(cookbook.id);
+  listInfo.delete(cookbook.id);
+  const pool = await recipesFor(cookbook);
+  return publishedPage(cookbook, pool, options);
 }
 
 // Reads one recipe from a published cookbook. Only links that are on the cookbook's own list are allowed.
@@ -1164,7 +1258,8 @@ export async function searchPublishedCookbooks({ q = '', tag = '', hideSaved = f
     const { cookbook, recipes } = entry;
     const meta = publicMeta(cookbook);
     for (const recipe of recipes) {
-      const haystack = `${recipe.title} ${recipe.category || ''} ${recipe.description || ''} ${meta.title} ${meta.author} ${(meta.tags || []).join(' ')}`.toLowerCase();
+      const recipeTypes = foodTypesFor(recipe);
+      const haystack = `${recipe.title} ${recipe.category || ''} ${recipe.description || ''} ${recipeTypes.join(' ')} ${meta.title} ${meta.author} ${(meta.tags || []).join(' ')}`.toLowerCase();
       if (terms.length && !terms.every((term) => haystack.includes(term))) continue;
       const saved = savedSet.has(publishedUrlKey(recipe.url));
       if (hideSaved && saved) continue;
@@ -1180,6 +1275,7 @@ export async function searchPublishedCookbooks({ q = '', tag = '', hideSaved = f
         image: recipe.image || '',
         category: recipe.category || '',
         description: recipe.description || '',
+        types: recipeTypes,
         saved
       });
     }

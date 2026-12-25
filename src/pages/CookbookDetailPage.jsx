@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Share2,
   Trash2,
@@ -65,6 +66,7 @@ export default function CookbookDetailPage() {
   const [published, setPublished] = useState({ loading: false, error: '', cookbook: null });
   const [pubPreview, setPubPreview] = useState(null);
   const [savingPub, setSavingPub] = useState(false);
+  const [publishedRefreshing, setPublishedRefreshing] = useState(false);
   const publishedSourceId = cookbook?.publishedSource?.cookbookId || '';
 
   useEffect(() => {
@@ -235,6 +237,29 @@ export default function CookbookDetailPage() {
           }
         : previous
     );
+  };
+
+  const refreshPublishedSource = async () => {
+    if (!publishedSourceId || publishedRefreshing) return;
+    setPublishedRefreshing(true);
+    try {
+      const current = published.cookbook?.page ?? 0;
+      const count = published.cookbook?.pageCount ?? 1;
+      const nextPage = count > 1 ? (current + 1) % count : 0;
+      const response = await api.refreshPublishedCookbook(publishedSourceId, { page: nextPage });
+      setPublished({ loading: false, error: '', cookbook: response.cookbook });
+      if (response.cookbook.stale) {
+        notify('The source site did not answer. Showing the recipes saved on this server.');
+      } else if (count > 1) {
+        notify(`Refreshed. Showing page ${response.cookbook.page + 1} of ${response.cookbook.pageCount}.`);
+      } else {
+        notify('Cookbook refreshed.');
+      }
+    } catch (error) {
+      notify(error.message || 'Could not refresh recipes from this source.', 'error');
+    } finally {
+      setPublishedRefreshing(false);
+    }
   };
 
   const savePublishedToCookbook = async () => {
@@ -478,12 +503,34 @@ export default function CookbookDetailPage() {
         >
           <div className="results-bar published-bar">
             <p>
-              <strong>{published.cookbook?.recipes?.length || 0}</strong> recipes from{' '}
+              <strong>{published.cookbook?.totalRecipes || 0}</strong>{' '}
+              {(published.cookbook?.totalRecipes || 0) === 1 ? 'recipe' : 'recipes'} from{' '}
               <Link to={`/cookbooks/published/${cookbook.publishedSource.cookbookId}`} className="text-link">
                 {cookbook.publishedSource.title}
               </Link>
+              {published.cookbook?.pageCount > 1 ? (
+                <span className="published-page-info">
+                  {' '}
+                  · Page {published.cookbook.page + 1} of {published.cookbook.pageCount}
+                </span>
+              ) : null}
               . Save any recipe you like and it will join this cookbook.
             </p>
+            <div className="published-bar-tools">
+              <button
+                type="button"
+                className="btn btn-soft btn-sm"
+                onClick={refreshPublishedSource}
+                disabled={publishedRefreshing || published.loading}
+              >
+                {publishedRefreshing ? (
+                  <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                ) : (
+                  <RefreshCw size={15} aria-hidden="true" />
+                )}
+                {publishedRefreshing ? 'Refreshing…' : 'Refresh recipes'}
+              </button>
+            </div>
           </div>
           {published.loading ? (
             <p className="side-empty community-shelf-note">

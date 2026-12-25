@@ -9,6 +9,7 @@ import {
   LoaderCircle,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Users
@@ -379,7 +380,7 @@ export default function CookbooksPage() {
           <p className="eyebrow">Published cookbooks</p>
           <h2>Cookbooks from cooks and bakers around the world.</h2>
           <p className="community-shelf-note">
-            Recipe collections published on cooks' own sites and on BBC Food. Pick a cuisine or a kind of food, like Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Follow a cookbook to catch new recipes, add one to your shelf, or open it to look at its recipes. Save any recipe you like to your kitchen.
+            Recipe collections published on cooks' own sites and on BBC Food. Filter the cookbooks by type of food, such as Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Follow a cookbook to catch new recipes, add one to your shelf, or open it to look at its recipes. Inside a cookbook, filter its recipes by type of food and press Refresh recipes to see a different set. Save any recipe you like to your kitchen.
           </p>
         </div>
         {published.loading ? (
@@ -402,6 +403,29 @@ export default function CookbooksPage() {
                   placeholder={`Search all ${published.cookbooks.length} cookbooks for a dish or ingredient…`}
                 />
               </label>
+            </div>
+            <div className="published-filter-panel published-cookbook-filter" role="group" aria-label="Filter published cookbooks">
+              {publishedTags.length > 0 ? (
+                <label className="published-filter-field" htmlFor="published-food-filter">
+                  <span className="published-filter-label">
+                    <SlidersHorizontal size={15} aria-hidden="true" />
+                    Filter by type of food
+                  </span>
+                  <select
+                    id="published-food-filter"
+                    className="input select published-type-select"
+                    value={pubTag}
+                    onChange={(event) => setPubTag(event.target.value)}
+                  >
+                    <option value="">All types of food</option>
+                    {publishedTags.map((tag) => (
+                      <option key={tag} value={tag}>
+                        {tag}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
               <label className="published-hide-saved">
                 <input
                   type="checkbox"
@@ -411,28 +435,13 @@ export default function CookbooksPage() {
                 Not in my kitchen yet
               </label>
             </div>
-            {publishedTags.length > 0 ? (
-              <div className="find-chips published-tag-chips" role="group" aria-label="Cuisines and kinds of food">
-                <button
-                  type="button"
-                  className={`filter-pill ${pubTag === '' ? 'is-active' : ''}`}
-                  aria-pressed={pubTag === ''}
-                  onClick={() => setPubTag('')}
-                >
-                  All
+            {pubTag && !searchingPublished ? (
+              <p className="published-filter-note">
+                Showing {visibleCookbooks.length} {visibleCookbooks.length === 1 ? 'cookbook' : 'cookbooks'} for “{pubTag}”.
+                <button type="button" className="text-action" onClick={() => setPubTag('')}>
+                  Clear filter
                 </button>
-                {publishedTags.map((tag) => (
-                  <button
-                    key={tag}
-                    type="button"
-                    className={`filter-pill ${pubTag === tag ? 'is-active' : ''}`}
-                    aria-pressed={pubTag === tag}
-                    onClick={() => setPubTag(pubTag === tag ? '' : tag)}
-                  >
-                    {tag}
-                  </button>
-                ))}
-              </div>
+              </p>
             ) : null}
             {searchingPublished ? (
               <div className="published-search-results">
@@ -451,7 +460,7 @@ export default function CookbooksPage() {
                     <h2>
                       {pubSummaryLine(pubSearch, trimmedPubQuery, pubTag, pubHideSaved)}
                     </h2>
-                    <p>Try a shorter word, remove the cuisine filter, or turn off “Not in my kitchen yet”.</p>
+                    <p>Try a shorter word, remove the type of food filter, or turn off “Not in my kitchen yet”.</p>
                     <button
                       type="button"
                       className="btn btn-soft"

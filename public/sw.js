@@ -1,5 +1,5 @@
 /* mise service worker: keeps the app shell and last kitchen state for offline reading. */
-const VERSION = 'mise-shell-v12';
+const VERSION = 'mise-shell-v13';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 const API_CACHE = `${VERSION}-api`;
