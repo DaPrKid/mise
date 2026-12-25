@@ -1,7 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
-import { BookMarked, Plus } from 'lucide-react';
-import CookbookCard from '../components/CookbookCard.jsx';
+import { BookMarked, Download, LoaderCircle, Plus, Users } from 'lucide-react';
+import CookbookCard, { CookbookCover } from '../components/CookbookCard.jsx';
 import CookbookModal from '../components/CookbookModal.jsx';
 import { api } from '../api.js';
 
@@ -9,6 +9,29 @@ export default function CookbooksPage() {
   const { data, refresh, notify } = useOutletContext();
   const navigate = useNavigate();
   const [modalOpen, setModalOpen] = useState(false);
+  const [community, setCommunity] = useState({ loading: true, error: '', cookbooks: [] });
+  const [addingId, setAddingId] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    api
+      .communityCookbooks()
+      .then((response) => {
+        if (active) setCommunity({ loading: false, error: '', cookbooks: response.cookbooks || [] });
+      })
+      .catch((error) => {
+        if (active) {
+          setCommunity({
+            loading: false,
+            error: error.message || 'Could not load cookbooks from other people just now.',
+            cookbooks: []
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleCreate = async (payload) => {
     const { cookbook } = await api.createCookbook(payload);
@@ -16,6 +39,28 @@ export default function CookbooksPage() {
     notify(`“${cookbook.title}” is on your shelf.`);
     setModalOpen(false);
     navigate(`/cookbooks/${cookbook.id}`);
+  };
+
+  const ownCopyFor = (item) =>
+    data.cookbooks.find(
+      (cookbook) =>
+        cookbook.copiedFrom &&
+        cookbook.copiedFrom.cookbookId === item.id &&
+        cookbook.copiedFrom.ownerName === item.ownerName
+    );
+
+  const handleAddCommunity = async (item) => {
+    if (addingId) return;
+    setAddingId(item.id);
+    try {
+      const { cookbook } = await api.addCommunityCookbook(item.id);
+      await refresh();
+      notify(`“${item.title}” from ${item.ownerName} is now on your shelf. Save any recipe you like from it.`);
+      navigate(`/cookbooks/${cookbook.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not add that cookbook to your shelf.', 'error');
+      setAddingId('');
+    }
   };
 
   return (
@@ -68,6 +113,67 @@ export default function CookbooksPage() {
           </button>
         </div>
       )}
+
+      <section className="community-shelf" aria-label="Cookbooks from other cooks">
+        <div className="community-shelf-head">
+          <p className="eyebrow">From other cooks</p>
+          <h2>Cookbooks people have made.</h2>
+          <p className="community-shelf-note">
+            Add one to your shelf and browse it like your own. When you find a recipe you like, save it to your kitchen to keep it, cook it and plan it.
+          </p>
+        </div>
+        {community.loading ? (
+          <p className="side-empty community-shelf-note">
+            <LoaderCircle size={15} className="spin" aria-hidden="true" /> Looking for cookbooks from other people…
+          </p>
+        ) : community.error ? (
+          <p className="mini-empty">{community.error}</p>
+        ) : community.cookbooks.length === 0 ? (
+          <p className="mini-empty">
+            No cookbooks from other people yet. When someone shares a recipe in a cookbook, that cookbook shows here.
+          </p>
+        ) : (
+          <div className="cookbook-grid community-grid">
+            {community.cookbooks.map((item) => {
+              const ownCopy = ownCopyFor(item);
+              const busy = addingId === item.id;
+              return (
+                <article key={item.id} className="community-cookbook-card">
+                  <CookbookCover cookbook={item} recipes={data.recipes} />
+                  <div className="cookbook-card-info">
+                    <span className="community-owner">
+                      <Users size={13} aria-hidden="true" />
+                      {item.ownerName}
+                    </span>
+                    <h3>{item.title}</h3>
+                    <p>{item.description}</p>
+                  </div>
+                  {ownCopy ? (
+                    <Link to={`/cookbooks/${ownCopy.id}`} className="btn btn-soft btn-sm">
+                      <BookMarked size={15} aria-hidden="true" />
+                      Open your copy
+                    </Link>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => handleAddCommunity(item)}
+                      disabled={Boolean(addingId)}
+                    >
+                      {busy ? (
+                        <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                      ) : (
+                        <Download size={15} aria-hidden="true" />
+                      )}
+                      {busy ? 'Adding…' : 'Add to my shelf'}
+                    </button>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       <section className="shelf-tip">
         <div>

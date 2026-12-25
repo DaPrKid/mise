@@ -25,6 +25,49 @@ import { fetchImageAsDataUrl, resizeImageFile } from '../lib/image.js';
 import { audioFileToPcmBase64 } from '../lib/audio.js';
 import { findDuplicateRecipe } from '../lib/duplicates.js';
 
+const DRAFT_KEY = 'mise_import_draft_v1';
+const EDITOR_DRAFT_KEY = 'mise_import_editor_v1';
+
+function readStoredDraft() {
+  try {
+    const raw = window.localStorage.getItem(DRAFT_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDraft(draft) {
+  try {
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // Photo data can fill the storage quota. Keep the rest of the draft instead.
+    try {
+      window.localStorage.setItem(DRAFT_KEY, JSON.stringify({ ...draft, photoDataUrl: '' }));
+    } catch {
+      // The draft still works in memory.
+    }
+  }
+}
+
+function clearStoredDraft() {
+  try {
+    window.localStorage.removeItem(DRAFT_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
+function removeEditorDraft() {
+  try {
+    window.localStorage.removeItem(EDITOR_DRAFT_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}
+
 function readFileDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -46,7 +89,7 @@ const SOURCES = [
   {
     key: 'url',
     label: 'Website link',
-    blurb: 'Read a recipe page',
+    blurb: 'Read one or many pages',
     icon: Globe,
     color: '#336270',
     soft: '#dcebee'
@@ -77,12 +120,12 @@ const HELP = {
       'We look for the title, ingredients, method, times and cookware.',
       'Check the draft, tweak anything, then save it to your kitchen.'
     ],
-    tip: 'Best results: keep one ingredient or step per line, with a heading like “Ingredients”. “Paste from clipboard” fills the box with what you copied.'
+    tip: 'Best results: keep one ingredient or step per line, with a heading like “Ingredients”. “Paste from clipboard” fills the box with what you copied. Add the page link if you want to keep it with the recipe.'
   },
   url: {
     title: 'A link is all we need to start.',
     steps: [
-      'Paste a public link to a recipe page.',
+      'Paste a public link to a recipe page. You can also paste several links on separate lines and read them one by one.',
       'We look for structured recipe data first, then the recipe card on the page.',
       'If a site blocks us, use the browser bookmarklet above or the Paste text tab.'
     ],
@@ -92,7 +135,7 @@ const HELP = {
     title: 'Recipes from your favourite cooking videos.',
     steps: [
       'Paste a YouTube, Vimeo, TikTok or public Instagram link. For Instagram posts and reels we read the caption and the photo from the public embed page.',
-      'When a reel or TikTok caption does not list the recipe, mise listens to the video and reads the spoken words when it can get the video file.',
+      'When a reel, TikTok or other video page has no written recipe, mise listens to the video and reads the spoken words. It can listen to longer clips and stream links too.',
       'For a private Instagram post, copy its caption and paste it in the box below. The recipe draft comes from that text.',
       'No written recipe? Upload the video’s audio or a screen recording up to 3 minutes. We turn the speech into text on this server.',
       'Review the draft, fix anything, then save it to your kitchen.'
@@ -102,11 +145,11 @@ const HELP = {
   photo: {
     title: 'Snap a recipe. We will read it.',
     steps: [
-      'Upload a bright, sharp photo, a screenshot or a PDF with the recipe text in view.',
+      'Take a photo on your phone, or upload a bright, sharp photo, a screenshot or a PDF with the recipe text in view.',
       'Our text reader pulls out the lines and sorts them into a recipe draft.',
       'Fix any words the scan misread, then save it to your kitchen.'
     ],
-    tip: 'Best results: good light, a straight angle, and the full ingredient list and method in view. On a computer, press Ctrl+V to paste a screenshot straight into the Photo tab.'
+    tip: 'Best results: good light, a straight angle, and the full ingredient list and method in view. On a phone, press “Take a photo”. On a computer, press Ctrl+V to paste a screenshot straight into the Photo tab.'
   }
 };
 
@@ -149,8 +192,23 @@ const SAMPLE_PHOTO = '/images/photo-import-example.jpg';
 
 function buildBookmarklet() {
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const code = `(function(){try{var out='';var nodes=document.querySelectorAll('script[type="application/ld+json"]');for(var i=0;i<nodes.length;i++){try{var d=JSON.parse(nodes[i].textContent);var stack=[d];while(stack.length){var n=stack.pop();if(!n||typeof n!=='object')continue;if(Array.isArray(n)){for(var k=0;k<n.length;k++)stack.push(n[k]);continue}var types=Array.isArray(n['@type'])?n['@type']:[n['@type']];var t=types.join(' ').toLowerCase();if(t.indexOf('recipe')>=0&&n.recipeIngredient){var lines=[n.name||document.title,''];if(n.description)lines.push(String(n.description).replace(/<[^>]+>/g,' ')+'\\n');lines.push('Ingredients');var ings=Array.isArray(n.recipeIngredient)?n.recipeIngredient:[n.recipeIngredient];for(var a=0;a<ings.length;a++)lines.push(String(ings[a]));lines.push('','Instructions');var walk=function(v){if(!v)return;if(typeof v==='string'){lines.push(v);return}if(Array.isArray(v)){for(var b=0;b<v.length;b++)walk(v[b]);return}if(v.itemListElement)walk(v.itemListElement);else if(v.text)walk(v.text);else if(v.name)walk(v.name)};walk(n.recipeInstructions||[]);out=lines.join('\\n');break}if(n['@graph'])stack.push(n['@graph'])}}catch(e){}if(out)break}if(!out){var main=document.querySelector('article')||document.querySelector('main')||document.body;out=(main?main.innerText:document.body.innerText).replace(/\\n{3,}/g,'\\n\\n').slice(0,60000)}var bytes=new TextEncoder().encode(out);var bin='';for(var j=0;j<bytes.length;j+=32768){bin+=String.fromCharCode.apply(null,bytes.subarray(j,j+32768))}window.open(${JSON.stringify(origin + '/import#page=')}+encodeURIComponent(btoa(bin)),'_blank')}catch(e){alert('Could not send this page to mise: '+e.message)}})()`;
+  const code = `(function(){try{var out='';var nodes=document.querySelectorAll('script[type="application/ld+json"]');for(var i=0;i<nodes.length;i++){try{var d=JSON.parse(nodes[i].textContent);var stack=[d];while(stack.length){var n=stack.pop();if(!n||typeof n!=='object')continue;if(Array.isArray(n)){for(var k=0;k<n.length;k++)stack.push(n[k]);continue}var types=Array.isArray(n['@type'])?n['@type']:[n['@type']];var t=types.join(' ').toLowerCase();if(t.indexOf('recipe')>=0&&n.recipeIngredient){var lines=[n.name||document.title,''];if(n.description)lines.push(String(n.description).replace(/<[^>]+>/g,' ')+'\\\\n');lines.push('Ingredients');var ings=Array.isArray(n.recipeIngredient)?n.recipeIngredient:[n.recipeIngredient];for(var a=0;a<ings.length;a++)lines.push(String(ings[a]));lines.push('','Instructions');var walk=function(v){if(!v)return;if(typeof v==='string'){lines.push(v);return}if(Array.isArray(v)){for(var b=0;b<v.length;b++)walk(v[b]);return}if(v.itemListElement)walk(v.itemListElement);else if(v.text)walk(v.text);else if(v.name)walk(v.name)};walk(n.recipeInstructions||[]);out=lines.join('\\\\n');break}if(n['@graph'])stack.push(n['@graph'])}}catch(e){}if(out)break}if(!out){var main=document.querySelector('article')||document.querySelector('main')||document.body;out=(main?main.innerText:document.body.innerText).replace(/\\\\n{3,}/g,'\\\\n\\\\n').slice(0,60000)}var bytes=new TextEncoder().encode(out);var bin='';for(var j=0;j<bytes.length;j+=32768){bin+=String.fromCharCode.apply(null,bytes.subarray(j,j+32768))}window.open(${JSON.stringify(origin + '/import#page=')}+encodeURIComponent(btoa(bin))+'&url='+encodeURIComponent(location.href),'_blank')}catch(e){alert('Could not send this page to mise: '+e.message)}})()`;
   return `javascript:${encodeURIComponent(code).replace(/%20/g, ' ')}`;
+}
+
+// Splits typed text into links. One per line is best; commas, spaces and pasted sentences also work.
+function parseLinks(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return [];
+  const matches = text.match(/https?:\/\/[^\s<>"']+/gi) || [];
+  const parts = matches.length ? matches : text.split(/[\s,]+/);
+  const links = [];
+  for (const part of parts) {
+    const link = String(part || '').replace(/[),.;]+$/, '').trim();
+    if (!link) continue;
+    if (!links.includes(link)) links.push(link);
+  }
+  return links;
 }
 
 export default function ImportPage() {
@@ -158,6 +216,7 @@ export default function ImportPage() {
   const navigate = useNavigate();
   const [source, setSource] = useState('paste');
   const [pasteText, setPasteText] = useState('');
+  const [pasteUrl, setPasteUrl] = useState('');
   const [url, setUrl] = useState('');
   const [videoUrl, setVideoUrl] = useState('');
   const [transcript, setTranscript] = useState('');
@@ -168,6 +227,9 @@ export default function ImportPage() {
   const [speechError, setSpeechError] = useState('');
   const [error, setError] = useState('');
   const [result, setResult] = useState(null);
+  const [queue, setQueue] = useState([]);
+  const [activeQueueUrl, setActiveQueueUrl] = useState('');
+  const [draftRestored, setDraftRestored] = useState(false);
   const [bookmarkNotice, setBookmarkNotice] = useState('');
   const [bookmarkCopied, setBookmarkCopied] = useState(false);
   const [blockedHelp, setBlockedHelp] = useState(false);
@@ -175,9 +237,93 @@ export default function ImportPage() {
   const bookmarkletRef = useRef(null);
   const speechInputRef = useRef(null);
   const autoRef = useRef(false);
+  const hydratedRef = useRef(false);
   const bookmarkletHref = useMemo(() => buildBookmarklet(), []);
 
   const help = HELP[source];
+
+  // Bring back the last draft after a reload or an accidental close, unless a new link asked for an import.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const hash = window.location.hash || '';
+    const hasAuto = params.has('url') || params.has('text') || params.has('title') || hash.startsWith('#page=');
+    if (hasAuto) {
+      clearStoredDraft();
+      hydratedRef.current = true;
+      return;
+    }
+    const draft = readStoredDraft();
+    if (draft) {
+      const hasContent = Boolean(
+        draft.pasteText ||
+          draft.pasteUrl ||
+          draft.url ||
+          draft.videoUrl ||
+          draft.transcript ||
+          draft.photoDataUrl ||
+          draft.result ||
+          (Array.isArray(draft.queue) && draft.queue.length)
+      );
+      if (hasContent) {
+        if (['paste', 'url', 'video', 'photo'].includes(draft.source)) setSource(draft.source);
+        setPasteText(draft.pasteText || '');
+        setPasteUrl(draft.pasteUrl || '');
+        setUrl(draft.url || '');
+        setVideoUrl(draft.videoUrl || '');
+        setTranscript(draft.transcript || '');
+        setPhotoDataUrl(draft.photoDataUrl || '');
+        setPhotoName(draft.photoName || '');
+        if (draft.result && typeof draft.result === 'object') setResult(draft.result);
+        if (Array.isArray(draft.queue)) {
+          setQueue(
+            draft.queue
+              .filter((item) => item && typeof item.url === 'string')
+              .map((item) => ({ ...item, status: item.status === 'reading' ? 'waiting' : item.status }))
+          );
+        }
+        setActiveQueueUrl(draft.activeQueueUrl || '');
+        setDraftRestored(true);
+      }
+    }
+    hydratedRef.current = true;
+  }, []);
+
+  // Keep the draft on this device while the person works on it.
+  useEffect(() => {
+    if (!hydratedRef.current) return;
+    const hasContent = Boolean(
+      pasteText || pasteUrl || url || videoUrl || transcript || photoDataUrl || result || queue.length
+    );
+    if (!hasContent) {
+      clearStoredDraft();
+      return;
+    }
+    writeStoredDraft({
+      source,
+      pasteText,
+      pasteUrl,
+      url,
+      videoUrl,
+      transcript,
+      photoDataUrl,
+      photoName,
+      result,
+      queue,
+      activeQueueUrl
+    });
+  }, [
+    source,
+    pasteText,
+    pasteUrl,
+    url,
+    videoUrl,
+    transcript,
+    photoDataUrl,
+    photoName,
+    result,
+    queue,
+    activeQueueUrl
+  ]);
 
   // Links from Find, shared links from a phone (share target) and ?url= links extract as soon as the page opens.
   useEffect(() => {
@@ -250,10 +396,13 @@ export default function ImportPage() {
     return () => window.removeEventListener('paste', onPaste);
   }, [source, loading, transcribing, notify]);
 
+  // Bookmarklet and extension pages arrive in the hash: #page=<text>&url=<page link>.
   useEffect(() => {
     const hash = window.location.hash || '';
     if (!hash.startsWith('#page=')) return;
-    const payload = hash.slice(6);
+    const hashParams = new URLSearchParams(hash.slice(1));
+    const payload = hashParams.get('page') || '';
+    const pageUrl = hashParams.get('url') || '';
     window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
     let text = '';
     try {
@@ -270,11 +419,12 @@ export default function ImportPage() {
     }
     setSource('paste');
     setPasteText(text);
+    setPasteUrl(pageUrl);
     setBookmarkNotice('Page received from your browser bookmarklet. We are pulling out the recipe now.');
     setLoading(true);
     setError('');
     api
-      .importPaste(text)
+      .importPaste(text, pageUrl)
       .then((response) => {
         setResult(response);
         setBookmarkNotice('');
@@ -300,11 +450,34 @@ export default function ImportPage() {
     setBlockedHelp(false);
   };
 
+  const discardDraft = () => {
+    if (loading || transcribing) return;
+    clearStoredDraft();
+    removeEditorDraft();
+    setSource('paste');
+    setPasteText('');
+    setPasteUrl('');
+    setUrl('');
+    setVideoUrl('');
+    setTranscript('');
+    setPhotoDataUrl('');
+    setPhotoName('');
+    setResult(null);
+    setQueue([]);
+    setActiveQueueUrl('');
+    setError('');
+    setSpeechError('');
+    setBlockedHelp(false);
+    setBookmarkNotice('');
+    setDraftRestored(false);
+  };
+
   const fillExample = async () => {
     if (loading || transcribing) return;
     setError('');
     if (source === 'paste') {
       setPasteText(SAMPLE_PASTE);
+      setPasteUrl('');
     } else if (source === 'url') {
       setUrl(SAMPLE_URL);
     } else if (source === 'video') {
@@ -329,7 +502,7 @@ export default function ImportPage() {
     const file = event.target.files?.[0];
     if (!file) return;
     setError('');
-    setPhotoName(file.name);
+    setPhotoName(file.name || 'Photo from camera');
     const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
     try {
       if (isPdf) {
@@ -344,6 +517,8 @@ export default function ImportPage() {
     } catch (err) {
       setError(err.message || 'Could not open that file. Try another image or PDF.');
       setPhotoDataUrl('');
+    } finally {
+      if (event.target) event.target.value = '';
     }
   };
 
@@ -390,20 +565,103 @@ export default function ImportPage() {
     }
   };
 
+  // Reads links one by one so each recipe gets its own review step.
+  const runQueue = async (startItems, { onlyWaiting = false } = {}) => {
+    setLoading(true);
+    let current = startItems;
+    for (let index = 0; index < current.length; index += 1) {
+      if (onlyWaiting && current[index].status !== 'waiting') continue;
+      current = current.map((item, i) => (i === index ? { ...item, status: 'reading', error: '' } : item));
+      setQueue(current);
+      try {
+        const response = await api.importUrl(current[index].url);
+        current = current.map((item, i) =>
+          i === index ? { ...item, status: 'ready', result: response, error: '' } : item
+        );
+      } catch (err) {
+        current = current.map((item, i) =>
+          i === index
+            ? { ...item, status: 'error', error: err.message || 'We could not read that recipe. Please try again.' }
+            : item
+        );
+      }
+      setQueue(current);
+    }
+    setLoading(false);
+    return current;
+  };
+
+  const readLinksQueue = async (links) => {
+    const items = links.map((link) => ({ url: link, status: 'waiting', result: null, error: '' }));
+    setQueue(items);
+    setActiveQueueUrl('');
+    setResult(null);
+    setError('');
+    setBlockedHelp(false);
+    setDraftRestored(false);
+    await runQueue(items);
+  };
+
+  const continueQueue = async () => {
+    if (loading) return;
+    setError('');
+    await runQueue(queue, { onlyWaiting: true });
+  };
+
+  const retryQueueItem = async (index) => {
+    if (loading) return;
+    const target = queue[index];
+    if (!target) return;
+    setLoading(true);
+    let updated;
+    try {
+      const response = await api.importUrl(target.url);
+      updated = { ...target, status: 'ready', result: response, error: '' };
+    } catch (err) {
+      updated = { ...target, status: 'error', error: err.message || 'We could not read that recipe. Please try again.' };
+    }
+    setQueue((previous) => previous.map((item, i) => (i === index ? updated : item)));
+    setLoading(false);
+  };
+
+  const removeQueueItem = (index) => {
+    if (loading) return;
+    setQueue((previous) => previous.filter((_, i) => i !== index));
+  };
+
+  const reviewQueueItem = (item) => {
+    if (!item?.result) return;
+    setResult(item.result);
+    setActiveQueueUrl(item.url);
+    setError('');
+    setBlockedHelp(false);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const handleExtract = async (event) => {
     event.preventDefault();
     if (loading || transcribing) return;
     setError('');
     setBlockedHelp(false);
+    if (source === 'url') {
+      const links = parseLinks(url);
+      if (!links.length) {
+        setError('Paste a link to a recipe page first.');
+        return;
+      }
+      if (links.length > 1) {
+        await readLinksQueue(links);
+        return;
+      }
+    }
     setLoading(true);
     try {
       let response;
       if (source === 'paste') {
         if (!pasteText.trim()) throw new Error('Paste a recipe first, or use “Try an example”.');
-        response = await api.importPaste(pasteText);
+        response = await api.importPaste(pasteText, pasteUrl.trim());
       } else if (source === 'url') {
-        if (!url.trim()) throw new Error('Paste a link to a recipe page first.');
-        response = await api.importUrl(url.trim());
+        response = await api.importUrl(parseLinks(url)[0]);
       } else if (source === 'video') {
         if (!videoUrl.trim()) throw new Error('Paste a video link first, or use “Try an example”.');
         response = await api.importVideo(videoUrl.trim(), transcript.trim());
@@ -412,6 +670,7 @@ export default function ImportPage() {
         response = photoDataUrl.startsWith('data:application/pdf') ? await api.importPdf(photoDataUrl) : await api.importPhoto(photoDataUrl);
       }
       setResult(response);
+      setDraftRestored(false);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err) {
       const message = err.message || 'We could not read that recipe. Please try again.';
@@ -424,7 +683,9 @@ export default function ImportPage() {
 
   const resetImport = () => {
     if (loading || transcribing) return;
+    removeEditorDraft();
     setResult(null);
+    setActiveQueueUrl('');
     setError('');
     setBlockedHelp(false);
     setBookmarkNotice('');
@@ -446,26 +707,58 @@ export default function ImportPage() {
     if (cookbookIds.length > 0) {
       await Promise.all(cookbookIds.map((cookbookId) => api.addRecipeToCookbook(cookbookId, recipe.id)));
       await refresh();
-      notify(
-        `Saved to your kitchen and ${cookbookIds.length} ${cookbookIds.length === 1 ? 'cookbook' : 'cookbooks'}.`
-      );
     } else {
       await refresh();
-      notify('Recipe saved to your kitchen.');
     }
+    removeEditorDraft();
+    const cookbookNote =
+      cookbookIds.length > 0
+        ? ` and ${cookbookIds.length} ${cookbookIds.length === 1 ? 'cookbook' : 'cookbooks'}`
+        : '';
+    if (queue.length > 0 && activeQueueUrl) {
+      const remaining = queue.filter((item) => item.url !== activeQueueUrl);
+      setQueue(remaining);
+      setResult(null);
+      setActiveQueueUrl('');
+      if (remaining.length === 0) {
+        clearStoredDraft();
+        notify(`Saved to your kitchen${cookbookNote}. All links are done.`);
+        navigate(`/recipes/${recipe.id}`);
+      } else {
+        notify(
+          `Saved to your kitchen${cookbookNote}. ${remaining.length} ${remaining.length === 1 ? 'link is' : 'links are'} still to review.`
+        );
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+      return;
+    }
+    clearStoredDraft();
+    notify(`Saved to your kitchen${cookbookNote}.`);
     navigate(`/recipes/${recipe.id}`);
   };
 
+  const draftNote = draftRestored ? (
+    <div className="import-draft-note" role="status">
+      <Info size={16} aria-hidden="true" />
+      <span>Your last import draft was kept on this device. Nothing is saved until you press “Save recipe”.</span>
+      <button type="button" className="text-action" onClick={discardDraft} disabled={loading || transcribing}>
+        Start over
+      </button>
+    </div>
+  ) : null;
+
   if (result) {
     const duplicate = findDuplicateRecipe(data.recipes, result.draft);
+    const inQueue = queue.length > 0 && Boolean(activeQueueUrl);
     return (
       <div className="page import-page">
         <div className="detail-topbar">
           <button type="button" className="back-link" onClick={resetImport}>
             <ChevronLeft size={17} aria-hidden="true" />
-            Back to import options
+            {inQueue ? 'Back to link list' : 'Back to import options'}
           </button>
         </div>
+        {draftNote}
         <div className="import-ready-banner" role="status">
           <span className="import-ready-icon" aria-hidden="true">
             <Check size={20} />
@@ -494,9 +787,132 @@ export default function ImportPage() {
           submitLabel="Save recipe"
           cookbooks={data.cookbooks}
           showCookbooks
+          draftKey={EDITOR_DRAFT_KEY}
           onSave={handleSave}
           onCancel={resetImport}
         />
+      </div>
+    );
+  }
+
+  if (queue.length > 0) {
+    const readyCount = queue.filter((item) => item.status === 'ready').length;
+    const errorCount = queue.filter((item) => item.status === 'error').length;
+    const waitingCount = queue.filter((item) => item.status === 'waiting').length;
+    return (
+      <div className="page import-page">
+        <div className="detail-topbar">
+          <button
+            type="button"
+            className="back-link"
+            onClick={() => {
+              if (loading) return;
+              setQueue([]);
+              setError('');
+            }}
+            disabled={loading}
+          >
+            <ChevronLeft size={17} aria-hidden="true" />
+            Back to import options
+          </button>
+        </div>
+        {draftNote}
+        <header className="page-heading import-heading">
+          <div>
+            <p className="eyebrow">Import several links</p>
+            <h1>
+              Your link list. <em>One at a time.</em>
+            </h1>
+            <p className="lede">
+              mise reads each link and keeps the drafts here. Open one to review and save it, then come back to the rest.
+            </p>
+          </div>
+          <span className="import-head-art" aria-hidden="true">
+            <ListChecks size={22} />
+          </span>
+        </header>
+        <div className="import-queue">
+          <div className="results-bar">
+            <p>
+              <strong>{queue.length}</strong> {queue.length === 1 ? 'link' : 'links'} · <strong>{readyCount}</strong> ready
+              {errorCount > 0 ? (
+                <>
+                  {' '}· <strong>{errorCount}</strong> with a problem
+                </>
+              ) : null}
+              {waitingCount > 0 ? (
+                <>
+                  {' '}· <strong>{waitingCount}</strong> waiting
+                </>
+              ) : null}
+            </p>
+            {waitingCount > 0 && !loading ? (
+              <button type="button" className="btn btn-primary btn-sm" onClick={continueQueue}>
+                <Play size={14} aria-hidden="true" />
+                Read waiting links
+              </button>
+            ) : null}
+          </div>
+          <ol className="import-queue-list">
+            {queue.map((item, index) => (
+              <li key={`${item.url}-${index}`} className={`import-queue-item is-${item.status}`}>
+                <span className="import-queue-num" aria-hidden="true">{index + 1}</span>
+                <div className="import-queue-main">
+                  <strong className="import-queue-url">{item.url}</strong>
+                  {item.status === 'reading' ? (
+                    <span className="field-hint import-queue-status">
+                      <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                      Reading the recipe…
+                    </span>
+                  ) : null}
+                  {item.status === 'waiting' ? (
+                    <span className="field-hint import-queue-status">Waiting to be read.</span>
+                  ) : null}
+                  {item.status === 'ready' && item.result ? (
+                    <span className="field-hint import-queue-status">
+                      Recipe ready: {item.result.draft?.title || 'draft ready'} · {item.result.draft?.ingredients?.length || 0}{' '}
+                      ingredients · {item.result.draft?.steps?.length || 0} steps
+                    </span>
+                  ) : null}
+                  {item.status === 'error' ? (
+                    <span className="form-error import-queue-error" role="alert">{item.error}</span>
+                  ) : null}
+                </div>
+                <div className="import-queue-actions">
+                  {item.status === 'ready' ? (
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => reviewQueueItem(item)}>
+                      Review recipe
+                      <ArrowRight size={14} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {item.status === 'error' ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-soft btn-sm"
+                        onClick={() => retryQueueItem(index)}
+                        disabled={loading}
+                      >
+                        Try again
+                      </button>
+                      <Link className="btn btn-soft btn-sm" to={`/import?url=${encodeURIComponent(item.url)}`}>
+                        Open in Import page
+                      </Link>
+                    </>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="text-action remove-action"
+                    onClick={() => removeQueueItem(index)}
+                    disabled={loading}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
       </div>
     );
   }
@@ -552,6 +968,8 @@ export default function ImportPage() {
         </div>
       ) : null}
 
+      {draftNote}
+
       <div className="bookmarklet-strip" ref={bookmarkletRef}>
         <div className="bookmarklet-copy">
           <span className="bookmarklet-icon" aria-hidden="true"><Bookmark size={18} /></span>
@@ -588,46 +1006,60 @@ export default function ImportPage() {
           </div>
 
           {source === 'paste' ? (
-            <div className="field">
-              <div className="field-top-row">
-                <label className="field-label" htmlFor="import-paste-text">Recipe text</label>
-                <button
-                  type="button"
-                  className="btn btn-soft btn-sm"
-                  onClick={handlePasteClipboard}
-                  disabled={loading || transcribing || clipboardBusy}
-                >
-                  <ClipboardPaste size={15} aria-hidden="true" />
-                  {clipboardBusy ? 'Reading clipboard…' : 'Paste from clipboard'}
-                </button>
+            <>
+              <div className="field">
+                <div className="field-top-row">
+                  <label className="field-label" htmlFor="import-paste-text">Recipe text</label>
+                  <button
+                    type="button"
+                    className="btn btn-soft btn-sm"
+                    onClick={handlePasteClipboard}
+                    disabled={loading || transcribing || clipboardBusy}
+                  >
+                    <ClipboardPaste size={15} aria-hidden="true" />
+                    {clipboardBusy ? 'Reading clipboard…' : 'Paste from clipboard'}
+                  </button>
+                </div>
+                <textarea
+                  id="import-paste-text"
+                  className="input textarea import-textarea"
+                  rows={14}
+                  value={pasteText}
+                  onChange={(event) => setPasteText(event.target.value)}
+                  placeholder={'Paste your recipe here…\n\nIngredients\n2 cups flour\n…\n\nInstructions\n1. Mix…\n2. Bake…'}
+                />
               </div>
-              <textarea
-                id="import-paste-text"
-                className="input textarea import-textarea"
-                rows={14}
-                value={pasteText}
-                onChange={(event) => setPasteText(event.target.value)}
-                placeholder={'Paste your recipe here…\n\nIngredients\n2 cups flour\n…\n\nInstructions\n1. Mix…\n2. Bake…'}
-              />
-            </div>
+              <label className="field">
+                <span className="field-label">Page link <em>optional</em></span>
+                <input
+                  className="input"
+                  type="url"
+                  value={pasteUrl}
+                  onChange={(event) => setPasteUrl(event.target.value)}
+                  placeholder="https://example.com/the-recipe"
+                  autoComplete="off"
+                />
+                <span className="field-hint">
+                  Keep the link with the recipe so you can find the page again. The bookmarklet and browser extension fill this in for you.
+                </span>
+              </label>
+            </>
           ) : null}
 
           {source === 'url' ? (
             <label className="field">
-              <span className="field-label">Recipe page link</span>
-              <div className="input-with-icon">
-                <Globe size={18} aria-hidden="true" />
-                <input
-                  className="input"
-                  type="url"
-                  value={url}
-                  onChange={(event) => setUrl(event.target.value)}
-                  placeholder="https://example.com/best-pancakes"
-                  autoComplete="off"
-                />
-              </div>
+              <span className="field-label">Recipe page links</span>
+              <textarea
+                className="input textarea import-urls"
+                rows={3}
+                value={url}
+                onChange={(event) => setUrl(event.target.value)}
+                placeholder={'https://example.com/best-pancakes\nhttps://example.com/carrot-cake'}
+                autoComplete="off"
+                spellCheck={false}
+              />
               <span className="field-hint">
-                Works with most food blogs and recipe sites. If a site blocks us, the bookmarklet above reads the page from your browser instead. Need an idea? <Link to="/find" className="find-link">Find recipes on the web</Link>.
+                One link works best. Add more links, one per line, to read them one by one and review each recipe before you save it. If a site blocks us, the bookmarklet above reads the page from your browser instead. Need an idea? <Link to="/find" className="find-link">Find recipes on the web</Link>.
               </span>
             </label>
           ) : null}
@@ -709,21 +1141,36 @@ export default function ImportPage() {
                 )}
               </div>
               <div className="photo-import-side">
-                <label htmlFor="photo-import-file" className={`btn btn-primary ${loading ? 'is-disabled' : ''}`}>
-                  {photoDataUrl?.startsWith('data:application/pdf') ? <FileText size={17} aria-hidden="true" /> : <Camera size={17} aria-hidden="true" />}
-                  {photoDataUrl ? 'Choose another file' : 'Choose a photo, screenshot or PDF'}
-                </label>
-                <input
-                  id="photo-import-file"
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf"
-                  className="sr-only"
-                  onChange={handlePhotoFile}
-                  disabled={loading}
-                />
+                <div className="photo-import-actions">
+                  <label htmlFor="photo-import-file" className={`btn btn-primary ${loading ? 'is-disabled' : ''}`}>
+                    {photoDataUrl?.startsWith('data:application/pdf') ? <FileText size={17} aria-hidden="true" /> : <Camera size={17} aria-hidden="true" />}
+                    {photoDataUrl ? 'Choose another file' : 'Choose a photo, screenshot or PDF'}
+                  </label>
+                  <input
+                    id="photo-import-file"
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif,application/pdf,.pdf"
+                    className="sr-only"
+                    onChange={handlePhotoFile}
+                    disabled={loading}
+                  />
+                  <label htmlFor="photo-import-camera" className={`btn btn-soft ${loading ? 'is-disabled' : ''}`}>
+                    <Camera size={17} aria-hidden="true" />
+                    Take a photo
+                  </label>
+                  <input
+                    id="photo-import-camera"
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    className="sr-only"
+                    onChange={handlePhotoFile}
+                    disabled={loading}
+                  />
+                </div>
                 <p className="field-hint">
                   {photoName ? `Selected: ${photoName}. ` : ''}
-                  Use a bright, sharp photo, a screenshot or a PDF with the full recipe in view. On a computer you can also press Ctrl+V to paste a screenshot here.
+                  Use a bright, sharp photo, a screenshot or a PDF with the full recipe in view. On a phone, press “Take a photo”. On a computer you can also press Ctrl+V to paste a screenshot here.
                 </p>
               </div>
             </div>
@@ -765,12 +1212,12 @@ export default function ImportPage() {
               {loading ? (
                 <>
                   <LoaderCircle size={19} className="spin" aria-hidden="true" />
-                  {source === 'photo' ? 'Reading the photo…' : 'Reading the recipe…'}
+                  {source === 'photo' ? 'Reading the photo…' : source === 'url' && parseLinks(url).length > 1 ? 'Reading the links…' : 'Reading the recipe…'}
                 </>
               ) : (
                 <>
                   <Sparkles size={18} aria-hidden="true" />
-                  Extract recipe
+                  {source === 'url' && parseLinks(url).length > 1 ? 'Extract all recipes' : 'Extract recipe'}
                 </>
               )}
             </button>
@@ -807,7 +1254,7 @@ export default function ImportPage() {
           </div>
           <div className="import-check-list">
             <ListChecks size={17} aria-hidden="true" />
-            <span>Nothing is saved until you press “Save recipe”.</span>
+            <span>Nothing is saved until you press “Save recipe”. Drafts stay on this device until you save or start over.</span>
           </div>
         </aside>
       </div>

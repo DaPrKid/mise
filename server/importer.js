@@ -1,4 +1,5 @@
 import * as cheerio from 'cheerio';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
@@ -7,6 +8,7 @@ import { createRequire } from 'node:module';
 import { readTextFromImage } from './ocr.js';
 import { getUploadsDir } from './store.js';
 import { findMediaUrl, transcribeMediaUrl } from './speech.js';
+import { validatePublicUrl, safeFetch, PublicUrlError } from './safeUrl.js';
 
 const require = createRequire(import.meta.url);
 import {
@@ -53,48 +55,28 @@ const FALLBACK_CLIENT_HEADERS = [
 ];
 const BLOCK_STATUSES = [401, 402, 403, 429];
 
-export function validateHttpUrl(input) {
-  let url;
+// Checks the link is public, including names that resolve to the local network.
+export async function validateHttpUrl(input) {
   try {
-    url = new URL(String(input || '').trim());
-  } catch {
+    return await validatePublicUrl(input);
+  } catch (error) {
+    if (error instanceof PublicUrlError) throw new ImportError(error.message);
     throw new ImportError('Enter a full link starting with http:// or https://.');
   }
-  if (!['http:', 'https:'].includes(url.protocol)) {
-    throw new ImportError('Only http and https links can be imported.');
-  }
-  const host = url.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '[::1]' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
-    throw new ImportError('Please use a public website link.');
-  }
-  const ip = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ip) {
-    const [a, b] = ip.slice(1).map(Number);
-    if (a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 192 && b === 168) || (a === 172 && b >= 16 && b <= 31)) {
-      throw new ImportError('Please use a public website link.');
-    }
-  }
-  return url;
 }
 
 async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
   try {
-    return await fetch(url, {
-      redirect: 'follow',
-      ...options,
-      headers: { ...BROWSER_HEADERS, ...(options.headers || {}) },
-      signal: AbortSignal.timeout(timeoutMs)
-    });
+    return await safeFetch(
+      url,
+      { ...options, headers: { ...BROWSER_HEADERS, ...(options.headers || {}) } },
+      timeoutMs
+    );
   } catch (error) {
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') {
       throw new ImportError('That site took too long to respond. Try again, or paste the recipe text instead.');
     }
+    if (error instanceof PublicUrlError) throw new ImportError(error.message);
     throw new ImportError('We could not reach that link. Check the address and try again, or paste the recipe text instead.');
   }
 }
@@ -171,63 +153,62 @@ function archivedHtmlOk(html) {
 }
 
 // Wayback answers Node fetch with HTTP 429, so archive requests use the plain https client.
+// Every link and redirect target is checked first, the same as fetchWithTimeout.
 function nodeGetText(targetUrl, timeoutMs = 20000, redirects = 3) {
   const empty = { ok: false, status: 0, type: '', text: '' };
-  return new Promise((resolve) => {
-    let parsed;
-    try {
-      parsed = new URL(targetUrl);
-    } catch {
-      resolve(empty);
-      return;
-    }
-    const client = parsed.protocol === 'http:' ? http : https;
-    let settled = false;
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    const req = client.get(
-      parsed,
-      {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
-          Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'en-US,en;q=0.7'
-        }
-      },
-      (res) => {
-        const status = res.statusCode || 0;
-        const type = String(res.headers['content-type'] || '');
-        const done = () =>
-          finish({ ok: status >= 200 && status < 300, status, type, text: Buffer.concat(chunks).toString('utf8') });
-        if (status >= 300 && status < 400 && res.headers.location && redirects > 0) {
-          res.resume();
-          nodeGetText(new URL(res.headers.location, parsed).href, timeoutMs, redirects - 1).then(finish);
-          return;
-        }
-        const chunks = [];
-        let size = 0;
-        res.on('data', (chunk) => {
-          size += chunk.length;
-          if (size > 3_500_000) {
-            req.destroy();
-            done();
-            return;
+  return validatePublicUrl(targetUrl)
+    .catch(() => null)
+    .then((parsed) => {
+      if (!parsed) return empty;
+      return new Promise((resolve) => {
+        const client = parsed.protocol === 'http:' ? http : https;
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          resolve(value);
+        };
+        const req = client.get(
+          parsed,
+          {
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+              Accept: 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
+              'Accept-Language': 'en-US,en;q=0.7'
+            }
+          },
+          (res) => {
+            const status = res.statusCode || 0;
+            const type = String(res.headers['content-type'] || '');
+            const chunks = [];
+            const done = () =>
+              finish({ ok: status >= 200 && status < 300, status, type, text: Buffer.concat(chunks).toString('utf8') });
+            if (status >= 300 && status < 400 && res.headers.location && redirects > 0) {
+              res.resume();
+              nodeGetText(new URL(res.headers.location, parsed).href, timeoutMs, redirects - 1).then(finish);
+              return;
+            }
+            let size = 0;
+            res.on('data', (chunk) => {
+              size += chunk.length;
+              if (size > 3_500_000) {
+                req.destroy();
+                done();
+                return;
+              }
+              chunks.push(chunk);
+            });
+            res.on('end', done);
+            res.on('error', () => finish({ ...empty, status, type }));
           }
-          chunks.push(chunk);
+        );
+        req.setTimeout(timeoutMs, () => {
+          req.destroy();
+          finish(empty);
         });
-        res.on('end', done);
-        res.on('error', () => finish({ ...empty, status, type }));
-      }
-    );
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
-      finish(empty);
+        req.on('error', () => finish(empty));
+      });
     });
-    req.on('error', () => finish(empty));
-  });
 }
 
 async function readWaybackSnapshot(snapshotUrl) {
@@ -274,7 +255,25 @@ async function fetchArchivedPage(url) {
   return readWaybackSnapshot(`https://web.archive.org/web/2id_/${url.href}`);
 }
 
-async function fetchReaderText(url) {
+// A plain-text reader copy of a blocked page. People can pick Reader, Off or their own reader in Settings.
+async function fetchReaderText(url, reader = {}) {
+  const mode = ['auto', 'custom', 'off'].includes(reader?.mode) ? reader.mode : 'auto';
+  if (mode === 'off') return '';
+  if (mode === 'custom' && reader?.url) {
+    const target = String(reader.url).replace('{url}', encodeURIComponent(url.href));
+    if (!/^https?:\/\//i.test(target)) return '';
+    try {
+      const res = await fetch(target, {
+        headers: { Accept: 'text/plain' },
+        signal: AbortSignal.timeout(20000)
+      });
+      if (!res.ok) return '';
+      const text = await res.text();
+      return text.length > 80 ? text.slice(0, 200000) : '';
+    } catch {
+      return '';
+    }
+  }
   try {
     const res = await fetchWithTimeout(
       `https://r.jina.ai/${url.href}`,
@@ -809,22 +808,40 @@ const IMAGE_MIME_EXT = {
   'image/gif': 'gif'
 };
 
-// Copies the post photo into uploads, because Instagram image links stop working after a short time.
-async function saveInstagramImage(imageUrl, code) {
-  if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) return '';
+async function readLimitedBuffer(res, maxBytes) {
+  if (!res.body) {
+    const buffer = Buffer.from(await res.arrayBuffer());
+    return buffer.length > maxBytes ? null : buffer;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    total += chunk.length;
+    if (total > maxBytes) return null;
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+// Copies a recipe photo into uploads, so it still shows if the source page changes or the app is offline.
+async function saveRemoteImage(imageUrl, prefix = 'img') {
+  if (!imageUrl || !/^https?:\/\//i.test(imageUrl)) return imageUrl || '';
   try {
-    const res = await fetch(imageUrl, {
-      headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'], Accept: 'image/*,*/*;q=0.8' },
-      signal: AbortSignal.timeout(12000)
-    });
+    const res = await safeFetch(
+      imageUrl,
+      {
+        headers: { 'User-Agent': BROWSER_HEADERS['User-Agent'], Accept: 'image/*,*/*;q=0.8' }
+      },
+      12000
+    );
     if (!res.ok) return imageUrl;
     const ext = IMAGE_MIME_EXT[String(res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase()];
     if (!ext) return imageUrl;
-    const buffer = Buffer.from(await res.arrayBuffer());
-    if (buffer.length < 80 || buffer.length > 6 * 1024 * 1024) return imageUrl;
+    if (Number(res.headers.get('content-length') || 0) > 6 * 1024 * 1024) return imageUrl;
+    const buffer = await readLimitedBuffer(res, 6 * 1024 * 1024);
+    if (!buffer || buffer.length < 80) return imageUrl;
     fs.mkdirSync(getUploadsDir(), { recursive: true });
-    const safeCode = String(code || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'post';
-    const filename = `ig-${safeCode}-${Date.now()}.${ext}`;
+    const filename = `${prefix}-${crypto.randomUUID()}.${ext}`;
     fs.writeFileSync(path.join(getUploadsDir(), filename), buffer);
     return `/uploads/${filename}`;
   } catch {
@@ -833,7 +850,7 @@ async function saveInstagramImage(imageUrl, code) {
 }
 
 export async function importFromInstagram(rawUrl, captionInput = '') {
-  const url = validateHttpUrl(rawUrl);
+  const url = await validateHttpUrl(rawUrl);
   const extraText = String(captionInput || '').trim();
   const shareCode = instagramShareCode(url);
   const target = instagramTarget(url) || (shareCode ? await resolveInstagramShare(shareCode) : null);
@@ -850,7 +867,7 @@ export async function importFromInstagram(rawUrl, captionInput = '') {
   if (post) {
     username = post.username;
     caption = post.caption;
-    image = await saveInstagramImage(post.image, code);
+    image = post.image ? await saveRemoteImage(post.image, 'ig') : '';
   }
   // When the caption does not hold a recipe, listen to the reel or video for spoken ingredients and steps.
   let speech = '';
@@ -938,8 +955,8 @@ export async function importFromInstagram(rawUrl, captionInput = '') {
   };
 }
 
-export async function importFromUrl(rawUrl) {
-  const url = validateHttpUrl(rawUrl);
+export async function importFromUrl(rawUrl, options = {}) {
+  const url = await validateHttpUrl(rawUrl);
   if (isInstagramHost(url)) return importFromInstagram(url.href);
   const host = url.hostname.replace(/^www\./, '');
   let html = '';
@@ -958,7 +975,7 @@ export async function importFromUrl(rawUrl) {
 
   if (!html) {
     // Last try before giving up: a plain-text reader copy of the page.
-    const readerRaw = await fetchReaderText(url);
+    const readerRaw = await fetchReaderText(url, options.reader);
     const readerText = readerRaw ? readerMarkdownToRecipeText(readerRaw) : '';
     const parsed = readerText ? parseRecipeText(readerText) : null;
     if (!parsed || !parsed.ingredients.length) throw blockedError || new ImportError('We could not read that page.');
@@ -1054,9 +1071,11 @@ export async function importFromUrl(rawUrl) {
   }
 
   const { _sourceHost, _meta, ...cleanDraft } = draft;
+  const image = cleanDraft.image ? await saveRemoteImage(cleanDraft.image) : '';
   return {
     draft: {
       ...cleanDraft,
+      image,
       title: cleanDraft.title.slice(0, 160),
       description: cleanDraft.description.slice(0, 900),
       tags: (cleanDraft.tags || []).slice(0, 5),
@@ -1158,8 +1177,50 @@ async function fetchYouTubeCaptions(html) {
   }
 }
 
+// Spoken words often use number words. Turn "two cups" into "2 cups" so the recipe reader can use them.
+const SPOKEN_NUMBERS = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12
+};
+const SPOKEN_MEASURES =
+  'cups?|tablespoons?|tbsps?|teaspoons?|tsps?|ounces?|oz|pounds?|lbs?|grams?|g|kilograms?|kg|milliliters?|ml|liters?|litres?|cloves?|cans?|pinch(?:es)?|dash(?:es)?|slices?|sticks?|sprigs?|bunch(?:es)?|heads?|eggs?|onions?|potatoes?|carrots?|tomatoes?|chickens?|lemons?|limes?';
+const SPOKEN_METHOD_START = /(?:^|[.!?]\s+|\n)(?=(?:preheat|heat|start|first|next|then|now|after that|add|mix|stir|combine|whisk|pour|place|put|cook|bake|roast|simmer|boil|fry|sauté|saute|sear|season|serve|toss|transfer|drain|cover|flip|slice|chop|dice|melt|blend|fold|knead|roll|brush|garnish)\b)/i;
+
+function normalizeSpokenNumbers(text) {
+  const words = Object.keys(SPOKEN_NUMBERS).join('|');
+  let out = String(text || '').replace(/\r/g, '');
+  out = out.replace(new RegExp(`\\b(${words})\\s+and\\s+a\\s+half\\b`, 'gi'), (match, word) => String(SPOKEN_NUMBERS[word.toLowerCase()] + 0.5));
+  out = out.replace(/\b(?:a\s+half|half\s+a|half\s+of\s+a)\b\s*/gi, '0.5 ');
+  out = out.replace(/\b(?:a\s+quarter|quarter\s+of\s+a|one\s+quarter)\b\s*/gi, '0.25 ');
+  out = out.replace(
+    new RegExp(`\\b(${words})\\s+(?=(?:${SPOKEN_MEASURES})\\b)`, 'gi'),
+    (match, word) => `${SPOKEN_NUMBERS[word.toLowerCase()]} `
+  );
+  return out;
+}
+
+// Finds a spoken ingredient list ("you need two cups flour, one egg…") and adds headings so it parses as a recipe.
+export function spokenRecipeText(spoken) {
+  const numeric = normalizeSpokenNumbers(spoken);
+  if (!numeric.trim()) return '';
+  const cue = numeric.match(/\b(?:you(?:'ll| will)?\s+need|we(?:'ll| will)?\s+need|the\s+ingredients?\s+(?:are|is)|ingredients?)\b[:,\s-]*/i);
+  if (!cue) return numeric;
+  const after = numeric.slice(cue.index + cue[0].length);
+  if (/^to\s+/i.test(after)) return numeric;
+  const endMatch = after.match(SPOKEN_METHOD_START);
+  const listText = endMatch ? after.slice(0, endMatch.index) : after;
+  const lines = listText
+    .split(/[;,\n]+|\band\b/i)
+    .map((line) => line.replace(/^[\s.]+|[\s.]+$/g, '').trim())
+    .filter((line) => line.length > 2 && line.length < 80);
+  const parsed = lines.map(parseIngredientLine).filter((item) => item && (item.amount !== null || item.unit));
+  if (parsed.length < 2) return numeric;
+  const rest = endMatch ? after.slice(endMatch.index) : '';
+  const head = numeric.slice(0, cue.index).trim();
+  return [head, 'Ingredients', ...lines, 'Instructions', rest.trim()].filter(Boolean).join('\n');
+}
+
 export async function importFromVideo(rawUrl, transcriptInput = '') {
-  const url = validateHttpUrl(rawUrl);
+  const url = await validateHttpUrl(rawUrl);
   if (isInstagramHost(url)) return importFromInstagram(url.href, transcriptInput);
   const transcript = String(transcriptInput || '').trim();
   const { site, id } = toEmbeddableVideo(url);
@@ -1258,7 +1319,8 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
     }
   }
   const spokenUsed = Boolean(spoken && spoken.length > 20);
-  const recipeText = [baseText, spokenUsed ? spoken : ''].filter(Boolean).join('\n\n');
+  const spokenText = spokenUsed ? spokenRecipeText(spoken) : '';
+  const recipeText = [baseText, spokenText].filter(Boolean).join('\n\n');
   const parsed = recipeText ? parseRecipeText(recipeText) : null;
   let cleanedTitle = title
     ? titleCaseFirst(
@@ -1313,12 +1375,15 @@ export async function importFromVideo(rawUrl, transcriptInput = '') {
     `A recipe saved from ${author ? `${author}'s` : 'a'} ${siteLabel} video.`
   );
 
+  const imageSource = image || draft.image || '';
+  const localImage = imageSource ? await saveRemoteImage(imageSource, 'video') : '';
+
   return {
     draft: {
       title: finalTitle,
       description: finalDescription,
       category: classifyCategory(`${finalTitle}\n${finalDescription}\n${draft.tags.join(' ')}`) || draft.category,
-      image: image || draft.image || '',
+      image: localImage,
       prepTime: draft.prepTime,
       cookTime: draft.cookTime,
       baseServings: draft.baseServings,
@@ -1411,7 +1476,18 @@ export async function importFromPdf(dataUrlInput) {
   });
 }
 
-export function importFromPaste(text) {
+// Keeps a public page link that comes with pasted text, such as from the bookmarklet or extension.
+function cleanSourceLink(value) {
+  try {
+    const parsed = new URL(String(value || '').trim());
+    if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+    return parsed.href.slice(0, 2000);
+  } catch {
+    return '';
+  }
+}
+
+export function importFromPaste(text, sourceUrl = '') {
   const raw = String(text || '').trim();
   if (raw.length < 20) {
     throw new ImportError('Paste a recipe with at least a few ingredients or steps.');
@@ -1421,12 +1497,21 @@ export function importFromPaste(text) {
     throw new ImportError('We could not find ingredients or steps in that text. Try adding headings like "Ingredients" and "Instructions".');
   }
   const { _meta, ...draft } = parsed;
+  const link = cleanSourceLink(sourceUrl);
+  let host = '';
+  if (link) {
+    try {
+      host = new URL(link).hostname.replace(/^www\./, '');
+    } catch {
+      host = '';
+    }
+  }
   return {
     draft: {
       ...draft,
-      sourceType: 'paste',
-      sourceName: 'Pasted recipe',
-      sourceUrl: ''
+      sourceType: link ? 'url' : 'paste',
+      sourceName: link ? host : 'Pasted recipe',
+      sourceUrl: link
     },
     notice:
       parsed.ingredients.length && parsed.steps.length

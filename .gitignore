@@ -1,5 +1,6 @@
 node_modules/
 dist/
+extension-firefox/
 shots/
 *.log
 server/data/db.json

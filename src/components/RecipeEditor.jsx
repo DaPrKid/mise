@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ImagePlus, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import { api } from '../api.js';
 import { CATEGORY_META, fallbackImage } from '../lib/format.js';
@@ -73,16 +73,64 @@ function toInitialForm(initial) {
   };
 }
 
+// Picks up edits saved on this device after a reload, when a draft key is given.
+function readEditorDraft(draftKey, initial) {
+  if (!draftKey) return toInitialForm(initial);
+  try {
+    const raw = window.localStorage.getItem(draftKey);
+    if (raw) {
+      const saved = JSON.parse(raw);
+      if (
+        saved &&
+        typeof saved === 'object' &&
+        typeof saved.title === 'string' &&
+        Array.isArray(saved.ingredients) &&
+        saved.ingredients.length > 0 &&
+        Array.isArray(saved.steps) &&
+        saved.steps.length > 0
+      ) {
+        return {
+          ...toInitialForm(initial),
+          ...saved,
+          ingredients: saved.ingredients.map((item) => ({
+            ...emptyIngredient(),
+            ...item,
+            key: item?.key || Math.random().toString(36).slice(2)
+          })),
+          steps: saved.steps.map((item) => ({
+            ...emptyStep(),
+            ...item,
+            key: item?.key || Math.random().toString(36).slice(2)
+          }))
+        };
+      }
+    }
+  } catch {
+    // A broken draft falls back to the recipe data.
+  }
+  return toInitialForm(initial);
+}
+
 export default function RecipeEditor({
   initial,
   mode = 'create',
   submitLabel = 'Save recipe',
   cookbooks = [],
   showCookbooks = false,
+  draftKey = '',
   onSave,
   onCancel
 }) {
-  const [form, setForm] = useState(() => toInitialForm(initial));
+  const [form, setForm] = useState(() => readEditorDraft(draftKey, initial));
+
+  useEffect(() => {
+    if (!draftKey) return;
+    try {
+      window.localStorage.setItem(draftKey, JSON.stringify(form));
+    } catch {
+      // A full storage quota should not block editing.
+    }
+  }, [draftKey, form]);
   const [selectedCookbooks, setSelectedCookbooks] = useState([]);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -207,6 +255,13 @@ export default function RecipeEditor({
     setError('');
     try {
       await onSave(payload, selectedCookbooks);
+      if (draftKey) {
+        try {
+          window.localStorage.removeItem(draftKey);
+        } catch {
+          // Nothing to clear.
+        }
+      }
     } catch (err) {
       setError(err.message || 'Could not save the recipe. Please try again.');
       setSaving(false);

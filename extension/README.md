@@ -9,6 +9,17 @@ Use this extension when a recipe site blocks mise from reading the page on the s
 3. Press **Load unpacked** and pick this `extension` folder.
 4. Pin **Send to mise** to your toolbar.
 
+## Install in Firefox
+
+Firefox needs a different manifest file. Build a Firefox copy first:
+
+1. Run `npm run build:firefox` in the project folder. It writes `extension-firefox/` with `manifest.json`, `popup.html` and `popup.js`.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Press **Load Temporary Add-on** and pick `extension-firefox/manifest.json`.
+4. Pin **Send to mise** to your toolbar.
+
+A temporary add-on stays only until Firefox restarts. To keep the extension after a restart, sign it and install the signed add-on.
+
 ## Use it
 
 1. Open a recipe page.

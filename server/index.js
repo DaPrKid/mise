@@ -12,6 +12,7 @@ import {
   uploadsDir,
   normalizeKitchen,
   normalizeFavoriteSite,
+  normalizeSettings,
   initialKitchen
 } from './store.js';
 import { catalogRecipes, catalogCollections, cloneCatalogRecipe, DEFAULT_IMAGES } from './seed.js';
@@ -26,7 +27,7 @@ import {
   suggestionsFor
 } from '../shared/recipeSearch.js';
 import { importFromUrl, importFromVideo, importFromPaste, importFromPhoto, importFromPdf, ImportError } from './importer.js';
-import { findWebRecipes, WebSearchError } from './websearch.js';
+import { findWebRecipes, siteSitemap, WebSearchError } from './websearch.js';
 import { transcribeSamples } from './transcribe.js';
 import {
   hashPassword,
@@ -562,7 +563,8 @@ function stateFor(req) {
     mealPlan: kitchen.mealPlan,
     pantry: kitchen.pantry,
     planShares: kitchen.planShares || [],
-    favoriteSites: kitchen.favoriteSites || [],
+    // Seen page lists stay on the server; the browser only needs the site name and visit dates.
+    favoriteSites: (kitchen.favoriteSites || []).map(({ site, addedAt, lastVisitAt }) => ({ site, addedAt, lastVisitAt })),
     settings: kitchen.settings
   };
 }
@@ -917,6 +919,98 @@ app.post('/api/cookbooks/:id/share', (req, res) => {
     saveStore();
   }
   res.json({ token: cookbook.shareToken, path: `/share/cookbook/${cookbook.shareToken}` });
+});
+
+/* --------------------------- Cookbooks from others ------------------------ */
+
+const STARTER_COOKBOOK_IDS = new Set(['cb-weeknight', 'cb-brunch', 'cb-lunch']);
+
+// Other people's cookbooks that hold recipes everyone on this server can read.
+function communityCookbooksForViewer(db, viewerId) {
+  const out = [];
+  for (const [ownerId, kitchen] of Object.entries(db.kitchens)) {
+    if (ownerId === viewerId) continue;
+    const owner = db.users.find((user) => user.id === ownerId);
+    const visible = new Map(kitchen.recipes.filter((recipe) => !recipe.private).map((recipe) => [recipe.id, recipe]));
+    for (const cookbook of kitchen.cookbooks) {
+      // Starter shelves every new kitchen gets are skipped until that person changes them.
+      if (STARTER_COOKBOOK_IDS.has(cookbook.id) && !cookbook.updatedAt) continue;
+      const recipeIds = (cookbook.recipeIds || []).filter((id) => visible.has(id));
+      if (!recipeIds.length) continue;
+      out.push({
+        id: cookbook.id,
+        title: cookbook.title,
+        description: cookbook.description,
+        accent: cookbook.accent,
+        recipeIds,
+        recipeCount: recipeIds.length,
+        ownerName: owner?.name || 'Another cook',
+        updatedAt: cookbook.updatedAt || cookbook.createdAt || null
+      });
+    }
+  }
+  return out.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+}
+
+app.get('/api/community/cookbooks', (req, res) => {
+  res.json({ cookbooks: communityCookbooksForViewer(getDb(), req.user.id) });
+});
+
+app.post('/api/community/cookbooks/:id/add', (req, res) => {
+  const db = getDb();
+  const kitchen = req.kitchen;
+  const source = communityCookbooksForViewer(db, req.user.id).find((item) => item.id === req.params.id);
+  if (!source) throw new ApiError(404, 'That cookbook is no longer shared. Refresh the page to see the current list.');
+  const cookbook = sanitizeCookbookPayload(
+    {
+      title: source.title,
+      description: source.description,
+      accent: source.accent,
+      recipeIds: source.recipeIds
+    },
+    null,
+    new Set(visibleRecipesMap(db, req.user.id, kitchen).keys())
+  );
+  cookbook.copiedFrom = { ownerName: source.ownerName, cookbookId: source.id, addedAt: new Date().toISOString() };
+  kitchen.cookbooks.unshift(cookbook);
+  saveStore();
+  res.status(201).json({ cookbook });
+});
+
+// Saves a shared recipe as your own copy. The copy can be edited, planned and cooked like any recipe.
+app.post('/api/recipes/:id/save', (req, res) => {
+  const db = getDb();
+  const kitchen = req.kitchen;
+  const { recipe: source, owned } = findVisibleRecipeOr404(db, req.user.id, kitchen, req.params.id);
+  const cookbookId = cleanString(req.body?.cookbookId, 90);
+  const swapInCookbook = (newRecipeId) => {
+    if (!cookbookId) return;
+    const cookbook = kitchen.cookbooks.find((item) => item.id === cookbookId);
+    if (!cookbook) return;
+    if (cookbook.recipeIds.includes(source.id)) {
+      cookbook.recipeIds = cookbook.recipeIds.map((recipeId) => (recipeId === source.id ? newRecipeId : recipeId));
+    } else if (!cookbook.recipeIds.includes(newRecipeId)) {
+      cookbook.recipeIds.push(newRecipeId);
+    }
+    cookbook.updatedAt = new Date().toISOString();
+  };
+  if (owned) return res.json({ recipe: source, existing: true });
+  const titleKey = String(source.title || '').trim().toLowerCase();
+  const savedCopy = kitchen.recipes.find(
+    (item) =>
+      String(item.title || '').trim().toLowerCase() === titleKey &&
+      String(item.sourceUrl || '') === String(source.sourceUrl || '')
+  );
+  if (savedCopy) {
+    swapInCookbook(savedCopy.id);
+    saveStore();
+    return res.json({ recipe: savedCopy, existing: true });
+  }
+  const copy = sanitizeRecipePayload({ ...source, private: false }, { id: newId('r'), createdAt: new Date().toISOString() });
+  kitchen.recipes.unshift(copy);
+  swapInCookbook(copy.id);
+  saveStore();
+  res.status(201).json({ recipe: copy, existing: false });
 });
 
 /* -------------------------------- Discover -------------------------------- */
@@ -1353,10 +1447,34 @@ app.post('/api/meal-plan/share', (req, res) => {
 
 app.patch('/api/settings', (req, res) => {
   const kitchen = req.kitchen;
+  const current = normalizeSettings(kitchen.settings);
   if (req.body?.units !== undefined) {
     if (!['original', 'metric'].includes(req.body.units)) throw new ApiError(400, 'Choose original units or metric.');
-    kitchen.settings.units = req.body.units;
+    current.units = req.body.units;
   }
+  if (req.body?.reader !== undefined) {
+    if (!['auto', 'off', 'custom'].includes(req.body.reader)) {
+      throw new ApiError(400, 'Choose Reader, Off or your own reader for blocked sites.');
+    }
+    current.reader = req.body.reader;
+  }
+  if (req.body?.readerUrl !== undefined) current.readerUrl = cleanString(req.body.readerUrl, 500);
+  if (current.reader === 'custom') {
+    if (!current.readerUrl.includes('{url}')) {
+      throw new ApiError(400, 'Enter a reader address with {url} where the page link goes, like https://reader.example/?url={url}.');
+    }
+    let ok = false;
+    try {
+      const sample = new URL(current.readerUrl.replace('{url}', encodeURIComponent('https://example.com')));
+      ok = ['http:', 'https:'].includes(sample.protocol);
+    } catch {
+      ok = false;
+    }
+    if (!ok) {
+      throw new ApiError(400, 'Enter a reader address with {url} where the page link goes, like https://reader.example/?url={url}.');
+    }
+  }
+  kitchen.settings = normalizeSettings(current);
   saveStore();
   res.json({ settings: kitchen.settings });
 });
@@ -1382,11 +1500,12 @@ app.post('/api/uploads/image', (req, res) => {
 /* --------------------------------- Import --------------------------------- */
 
 app.post('/api/import/paste', (req, res) => {
-  res.json(importFromPaste(req.body?.text));
+  res.json(importFromPaste(req.body?.text, req.body?.sourceUrl));
 });
 
 app.post('/api/import/url', asyncRoute(async (req, res) => {
-  res.json(await importFromUrl(req.body?.url));
+  const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
+  res.json(await importFromUrl(req.body?.url, { reader }));
 }));
 
 app.post('/api/import/video', asyncRoute(async (req, res) => {
@@ -1422,7 +1541,12 @@ app.get(
       ...req.kitchen,
       recipes: visibleRecipeList(getDb(), req.user.id, req.kitchen)
     };
-    res.json(await findWebRecipes(req.query, kitchen));
+    const result = await findWebRecipes(req.query, kitchen);
+    if (result.siteMemoryUpdated) {
+      delete result.siteMemoryUpdated;
+      saveStore();
+    }
+    res.json(result);
   })
 );
 
@@ -1455,21 +1579,34 @@ app.delete('/api/sites/favorites/:site', (req, res) => {
   res.json({ favoriteSites: kitchen.favoriteSites });
 });
 
-app.post('/api/sites/favorites/:site/seen', (req, res) => {
-  const kitchen = req.kitchen;
-  const entry = normalizeFavoriteSite({ site: req.params.site });
-  const site = entry?.site || String(req.params.site || '').toLowerCase();
-  let found = false;
-  const now = new Date().toISOString();
-  kitchen.favoriteSites = (kitchen.favoriteSites || []).map((item) => {
-    if (item.site !== site) return item;
-    found = true;
-    return { ...item, lastVisitAt: now };
-  });
-  if (!found) throw new ApiError(404, 'Save this website first, then mark it as seen.');
-  saveStore();
-  res.json({ favoriteSites: kitchen.favoriteSites });
-});
+app.post(
+  '/api/sites/favorites/:site/seen',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const entry = normalizeFavoriteSite({ site: req.params.site });
+    const site = entry?.site || String(req.params.site || '').toLowerCase();
+    if (!(kitchen.favoriteSites || []).some((item) => item.site === site)) {
+      throw new ApiError(404, 'Save this website first, then mark it as seen.');
+    }
+    // Remember today's page list so new recipes show up next time, even when sitemap dates are missing.
+    let knownUrls = [];
+    try {
+      const result = await siteSitemap(site);
+      knownUrls = (result.urls || []).slice(0, 4000);
+    } catch {
+      knownUrls = [];
+    }
+    const now = new Date().toISOString();
+    kitchen.favoriteSites = (kitchen.favoriteSites || []).map((item) => {
+      if (item.site !== site) return item;
+      const next = { ...item, lastVisitAt: now };
+      if (knownUrls.length) next.knownUrls = knownUrls;
+      return next;
+    });
+    saveStore();
+    res.json({ favoriteSites: kitchen.favoriteSites.map(({ site: name, addedAt, lastVisitAt }) => ({ site: name, addedAt, lastVisitAt })) });
+  })
+);
 
 /* ----------------------------- Backup & restore --------------------------- */
 
@@ -1501,7 +1638,7 @@ function buildBackup(kitchen) {
       mealPlan: kitchen.mealPlan,
       pantry: kitchen.pantry,
       planShares: kitchen.planShares || [],
-      favoriteSites: kitchen.favoriteSites || [],
+      favoriteSites: (kitchen.favoriteSites || []).map(({ site, addedAt, lastVisitAt }) => ({ site, addedAt, lastVisitAt })),
       settings: kitchen.settings
     },
     attachments
@@ -1709,7 +1846,7 @@ function restoreKitchen(rawBackup, db, currentUserId) {
     pantry,
     planShares,
     favoriteSites,
-    settings: { units: source.settings?.units === 'metric' ? 'metric' : 'original' }
+    settings: normalizeSettings(source.settings)
   };
 }
 

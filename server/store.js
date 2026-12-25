@@ -45,7 +45,38 @@ export function normalizeFavoriteSite(entry) {
   const now = new Date().toISOString();
   const addedAt = typeof entry.addedAt === 'string' && !Number.isNaN(Date.parse(entry.addedAt)) ? entry.addedAt : now;
   const lastVisitAt = typeof entry.lastVisitAt === 'string' && !Number.isNaN(Date.parse(entry.lastVisitAt)) ? entry.lastVisitAt : addedAt;
-  return { site, addedAt, lastVisitAt };
+  const result = { site, addedAt, lastVisitAt };
+  // Page links seen at the last "Mark as seen" press. They help spot new recipes on sites without lastmod dates.
+  if (Array.isArray(entry.knownUrls)) {
+    result.knownUrls = entry.knownUrls
+      .filter((url) => typeof url === 'string' && /^https?:\/\//i.test(url))
+      .slice(0, 4000);
+  }
+  return result;
+}
+
+export function normalizeSettings(input) {
+  const raw = input && typeof input === 'object' ? input : {};
+  const reader = ['auto', 'off', 'custom'].includes(raw.reader) ? raw.reader : 'auto';
+  let readerUrl = typeof raw.readerUrl === 'string' ? raw.readerUrl.trim().slice(0, 500) : '';
+  let readerUrlOk = false;
+  if (readerUrl.includes('{url}')) {
+    try {
+      const sample = new URL(readerUrl.replace('{url}', encodeURIComponent('https://example.com')));
+      readerUrlOk = ['http:', 'https:'].includes(sample.protocol);
+    } catch {
+      readerUrlOk = false;
+    }
+  }
+  if (!readerUrlOk) readerUrl = '';
+  if (reader === 'custom' && !readerUrl) {
+    return { units: raw.units === 'metric' ? 'metric' : 'original', reader: 'auto', readerUrl: '' };
+  }
+  return {
+    units: raw.units === 'metric' ? 'metric' : 'original',
+    reader,
+    readerUrl: reader === 'custom' ? readerUrl : ''
+  };
 }
 
 function normalizePrice(value) {
@@ -108,7 +139,6 @@ export function normalizePlanShare(share) {
 
 export function normalizeKitchen(input) {
   const raw = input && typeof input === 'object' ? input : {};
-  const settings = raw.settings && typeof raw.settings === 'object' ? raw.settings : {};
   return {
     recipes: Array.isArray(raw.recipes) ? raw.recipes.map(normalizeRecipe) : [],
     cookbooks: Array.isArray(raw.cookbooks) ? raw.cookbooks.map(normalizeCookbook) : [],
@@ -119,9 +149,7 @@ export function normalizeKitchen(input) {
     favoriteSites: Array.isArray(raw.favoriteSites)
       ? raw.favoriteSites.map(normalizeFavoriteSite).filter(Boolean).filter((item, index, arr) => arr.findIndex((other) => other.site === item.site) === index)
       : [],
-    settings: {
-      units: settings.units === 'metric' ? 'metric' : 'original'
-    }
+    settings: normalizeSettings(raw.settings)
   };
 }
 

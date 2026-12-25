@@ -5,6 +5,8 @@ import {
   Check,
   ChevronLeft,
   Copy,
+  Download,
+  LoaderCircle,
   Pencil,
   Plus,
   Search,
@@ -44,6 +46,7 @@ export default function CookbookDetailPage() {
   const [shareUrl, setShareUrl] = useState('');
   const [shareBusy, setShareBusy] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [savingSharedId, setSavingSharedId] = useState('');
 
   const recipes = useMemo(() => {
     if (!cookbook) return [];
@@ -99,6 +102,24 @@ export default function CookbookDetailPage() {
       notify(error.message || 'Could not add those recipes.', 'error');
     } finally {
       setSavingAdd(false);
+    }
+  };
+
+  const handleSaveShared = async (recipe) => {
+    if (savingSharedId) return;
+    setSavingSharedId(recipe.id);
+    try {
+      const { recipe: saved, existing } = await api.saveSharedRecipe(recipe.id, cookbook.id);
+      await refresh();
+      notify(
+        existing
+          ? `“${saved.title}” is already in your kitchen. This cookbook now links to your own copy.`
+          : `“${saved.title}” was saved to your kitchen and linked to this cookbook.`
+      );
+    } catch (error) {
+      notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
+    } finally {
+      setSavingSharedId('');
     }
   };
 
@@ -206,7 +227,9 @@ export default function CookbookDetailPage() {
           <CookbookCover cookbook={cookbook} recipes={data.recipes} large />
         </div>
         <div className="cookbook-hero-info">
-          <p className="eyebrow">Cookbook</p>
+          <p className="eyebrow">
+            {cookbook.copiedFrom ? `Cookbook from ${cookbook.copiedFrom.ownerName}` : 'Cookbook'}
+          </p>
           <h1>{cookbook.title}</h1>
           <p className="lede">{cookbook.description}</p>
           <div className="cookbook-hero-meta">
@@ -249,15 +272,32 @@ export default function CookbookDetailPage() {
                 key={recipe.id}
                 recipe={recipe}
                 action={
-                  <button
-                    type="button"
-                    className="text-action remove-action"
-                    onClick={() => handleRemoveRecipe(recipe)}
-                    disabled={removingId === recipe.id}
-                  >
-                    <X size={14} aria-hidden="true" />
-                    {removingId === recipe.id ? 'Removing…' : 'Remove from cookbook'}
-                  </button>
+                  <div className="cookbook-card-actions">
+                    {recipe.readOnly ? (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleSaveShared(recipe)}
+                        disabled={savingSharedId === recipe.id}
+                      >
+                        {savingSharedId === recipe.id ? (
+                          <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                        ) : (
+                          <Download size={14} aria-hidden="true" />
+                        )}
+                        {savingSharedId === recipe.id ? 'Saving…' : 'Save to my kitchen'}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="text-action remove-action"
+                      onClick={() => handleRemoveRecipe(recipe)}
+                      disabled={removingId === recipe.id}
+                    >
+                      <X size={14} aria-hidden="true" />
+                      {removingId === recipe.id ? 'Removing…' : 'Remove from cookbook'}
+                    </button>
+                  </div>
                 }
               />
             ))}

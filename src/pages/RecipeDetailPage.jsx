@@ -10,10 +10,12 @@ import {
   Clock,
   CookingPot,
   Copy,
+  Download,
   ExternalLink,
   Flame,
   History as HistoryIcon,
   Link2,
+  LoaderCircle,
   Lock,
   Minus,
   Pencil,
@@ -72,6 +74,7 @@ export default function RecipeDetailPage() {
   const [servings, setServings] = useState(recipe?.baseServings || 4);
   const [ratingBusy, setRatingBusy] = useState(false);
   const [visibilityBusy, setVisibilityBusy] = useState(false);
+  const [savingShared, setSavingShared] = useState(false);
   const [addingList, setAddingList] = useState(false);
   const [listFlash, setListFlash] = useState(false);
   const flashTimer = useRef(null);
@@ -169,6 +172,25 @@ export default function RecipeDetailPage() {
 
   const stepServings = (delta) => {
     changeServings(Math.min(100, Math.max(1, safeServings + delta)));
+  };
+
+  const handleSaveShared = async () => {
+    if (savingShared || !readOnly) return;
+    setSavingShared(true);
+    try {
+      const { recipe: saved, existing } = await api.saveSharedRecipe(recipe.id);
+      await refresh();
+      notify(
+        existing
+          ? `“${saved.title}” is already in your kitchen. Opening your saved copy.`
+          : `“${saved.title}” was saved to your kitchen.`
+      );
+      navigate(`/recipes/${saved.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
+    } finally {
+      setSavingShared(false);
+    }
   };
 
   const handleRate = async (rating) => {
@@ -564,6 +586,16 @@ export default function RecipeDetailPage() {
               <BookMarked size={17} aria-hidden="true" />
               {memberCookbooks.length ? 'Saved in cookbooks' : 'Add to cookbook'}
             </button>
+            {readOnly ? (
+              <button type="button" className="btn btn-primary btn-lg" onClick={handleSaveShared} disabled={savingShared}>
+                {savingShared ? (
+                  <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                ) : (
+                  <Download size={17} aria-hidden="true" />
+                )}
+                {savingShared ? 'Saving…' : 'Save to my kitchen'}
+              </button>
+            ) : null}
           </div>
 
           {recipe.tags.length > 0 ? (

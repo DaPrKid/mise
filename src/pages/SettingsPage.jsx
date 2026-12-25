@@ -5,6 +5,7 @@ import {
   CircleAlert,
   Copy,
   Download,
+  Globe,
   KeyRound,
   Laptop,
   LockKeyhole,
@@ -72,7 +73,12 @@ export default function SettingsPage() {
   const { data, refresh, notify, onLogout } = useOutletContext();
   const user = data.user;
   const units = data.settings?.units === 'metric' ? 'metric' : 'original';
+  const reader = ['auto', 'off', 'custom'].includes(data.settings?.reader) ? data.settings.reader : 'auto';
+  const readerUrl = data.settings?.readerUrl || '';
   const [unitsBusy, setUnitsBusy] = useState(false);
+  const [readerBusy, setReaderBusy] = useState(false);
+  const [readerDraft, setReaderDraft] = useState(readerUrl);
+  const [readerError, setReaderError] = useState('');
   const [exportBusy, setExportBusy] = useState(false);
   const [importBusy, setImportBusy] = useState(false);
   const [importError, setImportError] = useState('');
@@ -159,6 +165,28 @@ export default function SettingsPage() {
       notify(error.message || 'Could not save your unit choice.', 'error');
     } finally {
       setUnitsBusy(false);
+    }
+  };
+
+  const changeReader = async (next, url = '') => {
+    if (readerBusy) return;
+    if (next === reader && next !== 'custom') return;
+    setReaderBusy(true);
+    setReaderError('');
+    try {
+      await api.updateSettings({ reader: next, readerUrl: url });
+      await refresh();
+      notify(
+        next === 'off'
+          ? 'Blocked sites will use archived copies only. The plain-text reader is off.'
+          : next === 'custom'
+            ? 'Your own reader is saved for blocked sites.'
+            : 'Blocked sites will use the plain-text reader again.'
+      );
+    } catch (error) {
+      setReaderError(error.message || 'Could not save your reader choice.');
+    } finally {
+      setReaderBusy(false);
     }
   };
 
@@ -727,6 +755,82 @@ export default function SettingsPage() {
           <p className="settings-note">
             This changes recipe pages, cooking mode and your shopping list. Counts like cloves, cans and slices stay the same.
           </p>
+        </section>
+
+        <section className="settings-card reader-card">
+          <div className="settings-card-head">
+            <span className="settings-icon"><Globe size={19} aria-hidden="true" /></span>
+            <div>
+              <p className="eyebrow">Blocked sites</p>
+              <h2>Which plain-text reader should mise use?</h2>
+            </div>
+          </div>
+          <p className="settings-note">
+            When a site blocks direct reading and no archived copy has the recipe, mise can ask a plain-text reader for a copy of the page. You can also turn this off, or use your own reader.
+          </p>
+          <div className="unit-options reader-options" role="group" aria-label="Plain-text reader">
+            <button
+              type="button"
+              className={`unit-option ${reader === 'auto' ? 'is-active' : ''}`}
+              aria-pressed={reader === 'auto'}
+              onClick={() => changeReader('auto')}
+              disabled={readerBusy}
+            >
+              <strong>Jina Reader</strong>
+              <span>Use the free public reader. Simple setup.</span>
+              {reader === 'auto' ? <i><Check size={14} aria-hidden="true" /> In use</i> : null}
+            </button>
+            <button
+              type="button"
+              className={`unit-option ${reader === 'custom' ? 'is-active' : ''}`}
+              aria-pressed={reader === 'custom'}
+              onClick={() => setReaderDraft(readerUrl || 'https://')}
+              disabled={readerBusy}
+            >
+              <strong>My own reader</strong>
+              <span>Point mise at a reader you run or trust.</span>
+              {reader === 'custom' ? <i><Check size={14} aria-hidden="true" /> In use</i> : null}
+            </button>
+            <button
+              type="button"
+              className={`unit-option ${reader === 'off' ? 'is-active' : ''}`}
+              aria-pressed={reader === 'off'}
+              onClick={() => changeReader('off')}
+              disabled={readerBusy}
+            >
+              <strong>Off</strong>
+              <span>Only try archived copies and browser tools.</span>
+              {reader === 'off' ? <i><Check size={14} aria-hidden="true" /> In use</i> : null}
+            </button>
+          </div>
+          {reader === 'custom' || readerDraft ? (
+            <div className="reader-custom-row">
+              <label className="field">
+                <span className="field-label">Reader address</span>
+                <input
+                  className="input"
+                  type="url"
+                  value={readerDraft}
+                  onChange={(event) => setReaderDraft(event.target.value)}
+                  placeholder="https://reader.example/?url={url}"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <span className="field-hint">
+                  Keep the {'{url}'} placeholder where the recipe page link goes. mise replaces it with the page link.
+                </span>
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => changeReader('custom', readerDraft.trim())}
+                disabled={readerBusy}
+              >
+                {readerBusy ? 'Saving…' : 'Use my reader'}
+              </button>
+            </div>
+          ) : null}
+          {readerError ? <p className="form-error" role="alert">{readerError}</p> : null}
         </section>
 
         <section className="settings-card backup-card">

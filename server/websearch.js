@@ -2,6 +2,7 @@
 // Search providers: optional API keys (Brave, Serper, Tavily), then SearXNG (no key), then Bing.
 import * as cheerio from 'cheerio';
 import { gunzipSync } from 'node:zlib';
+import { safeFetch as publicFetch } from './safeUrl.js';
 import { normalizeText, singularize, tokenizeQuery } from '../shared/recipeSearch.js';
 import {
   FIND_MEALS,
@@ -296,12 +297,13 @@ export function buildSearchQuery(params, similarRecipe = null) {
 
 /* ------------------------------- Providers -------------------------------- */
 
+// Public links only: checks the address and every redirect before it is read.
 async function safeFetch(url, options = {}, timeoutMs = 12000) {
-  return fetch(url, {
-    ...options,
-    headers: { ...BROWSER_HEADERS, ...(options.headers || {}) },
-    signal: AbortSignal.timeout(timeoutMs)
-  });
+  return publicFetch(
+    url,
+    { ...options, headers: { ...BROWSER_HEADERS, ...(options.headers || {}) } },
+    timeoutMs
+  );
 }
 
 async function runBrave(query) {
@@ -906,7 +908,7 @@ async function fetchSitemapText(url, timeoutMs = 8000) {
 }
 
 // Reads the website's own sitemap (the page list it gives search engines). Returns empty lists when the site has none we can read.
-async function siteSitemap(host) {
+export async function siteSitemap(host) {
   const key = host.toLowerCase();
   const cached = siteSitemapCache.get(key);
   const now = Date.now();
@@ -1007,6 +1009,8 @@ function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, option
   const { byUrl: savedByUrl, byTitle: savedByTitle } = savedRecipeIndex(kitchen);
   const lastmods = options.lastmods instanceof Map ? options.lastmods : new Map();
   const visitedAt = options.favorite?.lastVisitAt ? Date.parse(options.favorite.lastVisitAt) : 0;
+  // Sites that list no lastmod dates still get new-recipe tags: compare with the links seen last time.
+  const knownSet = options.knownUrls instanceof Set ? options.knownUrls : null;
   const choiceGroups = siteChoiceGroups(params);
   const filterLabels = choiceGroups.map((group) => group.label);
 
@@ -1060,7 +1064,9 @@ function sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, option
     const score = keywordHits * 2.5 + matchedIngredients.length * 3 + softMatched * 1.5 + (recipePath ? 3 : 0);
     const saved = savedByUrl.get(url) || savedByTitle.get(titleKey(title)) || null;
     const lastmod = lastmods.get(url) || '';
-    const isNew = Boolean(visitedAt && lastmod && Date.parse(lastmod) > visitedAt);
+    const isNew = Boolean(
+      visitedAt && ((lastmod && Date.parse(lastmod) > visitedAt) || (knownSet && !knownSet.has(url)))
+    );
     candidates.push({
       score,
       index,
@@ -1122,7 +1128,21 @@ export async function findWebRecipes(rawQuery, kitchen) {
       const { urls, lastmods } = await siteSitemap(params.site);
       if (urls.length) {
         const favorite = (kitchen?.favoriteSites || []).find((item) => item.site === params.site) || null;
-        const siteResult = sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, { lastmods, favorite });
+        let knownUrls = null;
+        let siteMemoryUpdated = false;
+        if (favorite) {
+          if (!Array.isArray(favorite.knownUrls)) {
+            // First browse after saving the site: keep today's list as the starting point.
+            favorite.knownUrls = urls.slice(0, 4000);
+            siteMemoryUpdated = true;
+          }
+          knownUrls = new Set(favorite.knownUrls);
+        }
+        const siteResult = sitemapBrowseResults(urls, params, similarRecipe, kitchen, page, {
+          lastmods,
+          favorite,
+          knownUrls
+        });
         if (siteResult.totalFound > 0) {
           return {
             query: buildSearchQuery(params, similarRecipe),
@@ -1137,6 +1157,7 @@ export async function findWebRecipes(rawQuery, kitchen) {
             filters: siteResult.filters,
             favoriteSite: favorite ? { site: favorite.site, addedAt: favorite.addedAt, lastVisitAt: favorite.lastVisitAt } : null,
             newCount: siteResult.newCount,
+            siteMemoryUpdated,
             similarTo: similarRecipe ? { id: similarRecipe.id, title: similarRecipe.title } : null
           };
         }

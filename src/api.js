@@ -125,6 +125,10 @@ export const api = {
     request(`/api/cookbooks/${cookbookId}/recipes/${recipeId}`, { method: 'DELETE' }),
   shareCookbook: (id) => request(`/api/cookbooks/${id}/share`, { method: 'POST' }),
   getSharedCookbook: (token) => request(`/api/share/cookbook/${token}`),
+  communityCookbooks: () => request('/api/community/cookbooks'),
+  addCommunityCookbook: (id) => request(`/api/community/cookbooks/${id}/add`, { method: 'POST', body: {} }),
+  saveSharedRecipe: (id, cookbookId = '') =>
+    request(`/api/recipes/${id}/save`, { method: 'POST', body: { cookbookId } }),
 
   discover: (options = {}, legacyCategory = '') => {
     const opts = typeof options === 'string' ? { q: options, category: legacyCategory } : options || {};
@@ -168,7 +172,7 @@ export const api = {
   getBackup: () => request('/api/backup'),
   restoreBackup: (backup) => request('/api/backup/restore', { method: 'POST', body: backup }),
 
-  importPaste: (text) => request('/api/import/paste', { method: 'POST', body: { text } }),
+  importPaste: (text, sourceUrl = '') => request('/api/import/paste', { method: 'POST', body: { text, sourceUrl } }),
   importUrl: (url) => request('/api/import/url', { method: 'POST', body: { url } }),
   importVideo: (url, transcript) => request('/api/import/video', { method: 'POST', body: { url, transcript } }),
   importPhoto: (dataUrl) => request('/api/import/photo', { method: 'POST', body: { dataUrl } }),

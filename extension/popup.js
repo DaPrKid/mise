@@ -1,3 +1,4 @@
+const ext = globalThis.browser || globalThis.chrome;
 const serverInput = document.getElementById('server');
 const sendButton = document.getElementById('send');
 const statusEl = document.getElementById('status');
@@ -19,7 +20,7 @@ function cleanServer(raw) {
   }
 }
 
-chrome.storage.local.get({ serverUrl: '' }).then(({ serverUrl }) => {
+ext.storage.local.get({ serverUrl: '' }).then(({ serverUrl }) => {
   serverInput.value = serverUrl || '';
 });
 
@@ -33,16 +34,16 @@ sendButton.addEventListener('click', async () => {
     setStatus('Enter your mise address first, like http://192.168.1.20:3000.');
     return;
   }
-  await chrome.storage.local.set({ serverUrl: server });
+  await ext.storage.local.set({ serverUrl: server });
   sendButton.disabled = true;
   setStatus('Reading this page…');
   try {
-    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    const [tab] = await ext.tabs.query({ active: true, currentWindow: true });
     if (!tab?.id) throw new Error('No open page found.');
     if (tab.url && !/^https?:\/\//i.test(tab.url)) {
       throw new Error('Open a recipe page in this tab first.');
     }
-    const [injection] = await chrome.scripting.executeScript({
+    const [injection] = await ext.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => {
         let out = '';
@@ -104,8 +105,9 @@ sendButton.addEventListener('click', async () => {
     for (let i = 0; i < bytes.length; i += 0x8000) {
       binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
     }
-    const url = `${server}/import#page=${encodeURIComponent(btoa(binary))}`;
-    await chrome.tabs.create({ url });
+    const pageUrl = /^https?:\/\//i.test(tab.url || '') ? tab.url : '';
+    const url = `${server}/import#page=${encodeURIComponent(btoa(binary))}&url=${encodeURIComponent(pageUrl)}`;
+    await ext.tabs.create({ url });
     window.close();
   } catch (error) {
     setStatus(error?.message || 'Could not send this page. Try again on the recipe page.');
