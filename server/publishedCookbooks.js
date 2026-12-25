@@ -513,8 +513,10 @@ function cleanText(value) {
 
 function cleanImageUrl(value) {
   const raw = String(value || '').trim();
-  if (!/^https?:\/\//i.test(raw)) return '';
-  return raw.replace(/&amp;/g, '&');
+  // Some sites put a full "address 512w, address 1024w" image list in one field. Keep the first address only.
+  const match = raw.match(/https?:\/\/\S+/i);
+  if (!match) return '';
+  return match[0].replace(/&amp;/g, '&');
 }
 
 export function publishedUrlKey(value) {

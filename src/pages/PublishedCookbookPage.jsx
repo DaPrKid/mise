@@ -40,6 +40,7 @@ export default function PublishedCookbookPage() {
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [badImages, setBadImages] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -266,14 +267,12 @@ export default function PublishedCookbookPage() {
                   aria-label={`Look at ${recipe.title}`}
                 >
                   <span className="published-recipe-thumb">
-                    {recipe.image ? (
+                    {recipe.image && !badImages[recipe.url] ? (
                       <img
                         src={recipe.image}
                         alt=""
                         loading="lazy"
-                        onError={(event) => {
-                          event.currentTarget.style.display = 'none';
-                        }}
+                        onError={() => setBadImages((previous) => ({ ...previous, [recipe.url]: true }))}
                       />
                     ) : (
                       <span className="published-thumb-letter" aria-hidden="true">
