@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
-import { BookMarked, Download, LoaderCircle, Plus, Users } from 'lucide-react';
+import { BookMarked, BookOpen, ChevronDown, Download, Globe, LoaderCircle, Plus, Users } from 'lucide-react';
 import CookbookCard, { CookbookCover } from '../components/CookbookCard.jsx';
 import CookbookModal from '../components/CookbookModal.jsx';
 import { api } from '../api.js';
@@ -10,6 +10,8 @@ export default function CookbooksPage() {
   const navigate = useNavigate();
   const [modalOpen, setModalOpen] = useState(false);
   const [community, setCommunity] = useState({ loading: true, error: '', cookbooks: [] });
+  const [published, setPublished] = useState({ loading: true, error: '', cookbooks: [] });
+  const [showAllPublished, setShowAllPublished] = useState(false);
   const [addingId, setAddingId] = useState('');
 
   useEffect(() => {
@@ -24,6 +26,27 @@ export default function CookbooksPage() {
           setCommunity({
             loading: false,
             error: error.message || 'Could not load cookbooks from other people just now.',
+            cookbooks: []
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .publishedCookbooks()
+      .then((response) => {
+        if (active) setPublished({ loading: false, error: '', cookbooks: response.cookbooks || [] });
+      })
+      .catch((error) => {
+        if (active) {
+          setPublished({
+            loading: false,
+            error: error.message || 'Could not load published cookbooks just now.',
             cookbooks: []
           });
         }
@@ -70,7 +93,7 @@ export default function CookbooksPage() {
           <p className="eyebrow">Your shelf</p>
           <h1>Cookbooks</h1>
           <p className="lede">
-            Little collections for the way you cook. Sort recipes into shelves for weeknights, weekends, or whatever comes next.
+            Little collections for the way you cook. Sort recipes into shelves, or look through published cookbooks from famous cooks and bakers.
           </p>
         </div>
         <button type="button" className="btn btn-primary btn-lg" onClick={() => setModalOpen(true)}>
@@ -113,6 +136,64 @@ export default function CookbooksPage() {
           </button>
         </div>
       )}
+
+      <section className="community-shelf published-shelf" aria-label="Published cookbooks from famous cooks and bakers">
+        <div className="community-shelf-head">
+          <p className="eyebrow">Published cookbooks</p>
+          <h2>Cookbooks from famous cooks and bakers.</h2>
+          <p className="community-shelf-note">
+            Recipe collections that famous cooks and bakers publish on the web, from BBC Food and their own sites. Open one to look at its recipes. Save any recipe you like to your kitchen.
+          </p>
+        </div>
+        {published.loading ? (
+          <p className="side-empty community-shelf-note">
+            <LoaderCircle size={15} className="spin" aria-hidden="true" /> Looking through published cookbooks…
+          </p>
+        ) : published.error ? (
+          <p className="mini-empty">{published.error}</p>
+        ) : published.cookbooks.length === 0 ? (
+          <p className="mini-empty">No published cookbooks are ready right now. Try again later.</p>
+        ) : (
+          <>
+            <div className="cookbook-grid community-grid">
+              {(showAllPublished ? published.cookbooks : published.cookbooks.slice(0, 8)).map((item) => (
+                <Link
+                  key={item.id}
+                  to={`/cookbooks/published/${item.id}`}
+                  className="community-cookbook-card published-cookbook-card"
+                >
+                  <div className="published-cover" style={{ '--cb-accent': item.accent || '#c65f3c' }}>
+                    <span className="published-cover-source">{item.sourceName}</span>
+                    <strong>{item.author}</strong>
+                  </div>
+                  <div className="cookbook-card-info">
+                    <span className="community-owner">
+                      <Globe size={13} aria-hidden="true" />
+                      {item.sourceName}
+                    </span>
+                    <h3>{item.title}</h3>
+                    <p>{item.description}</p>
+                  </div>
+                  <span className="btn btn-soft btn-sm published-open">
+                    <BookOpen size={15} aria-hidden="true" />
+                    Open cookbook
+                  </span>
+                </Link>
+              ))}
+            </div>
+            {published.cookbooks.length > 8 ? (
+              <button
+                type="button"
+                className="btn btn-soft published-more"
+                onClick={() => setShowAllPublished((value) => !value)}
+              >
+                <ChevronDown size={16} aria-hidden="true" className={showAllPublished ? 'flip' : ''} />
+                {showAllPublished ? 'Show fewer cookbooks' : `Show all ${published.cookbooks.length} cookbooks`}
+              </button>
+            ) : null}
+          </>
+        )}
+      </section>
 
       <section className="community-shelf" aria-label="Cookbooks from other cooks">
         <div className="community-shelf-head">

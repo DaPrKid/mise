@@ -130,6 +130,13 @@ export const api = {
   saveSharedRecipe: (id, cookbookId = '') =>
     request(`/api/recipes/${id}/save`, { method: 'POST', body: { cookbookId } }),
 
+  publishedCookbooks: () => request('/api/published/cookbooks'),
+  publishedCookbook: (id) => request(`/api/published/cookbooks/${encodeURIComponent(id)}`),
+  publishedRecipe: (id, url) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),
+  savePublishedRecipe: (id, url) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/save`, { method: 'POST', body: { url } }),
+
   discover: (options = {}, legacyCategory = '') => {
     const opts = typeof options === 'string' ? { q: options, category: legacyCategory } : options || {};
     const params = new URLSearchParams();

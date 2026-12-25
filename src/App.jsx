@@ -13,6 +13,7 @@ import EditRecipePage from './pages/EditRecipePage.jsx';
 import ImportPage from './pages/ImportPage.jsx';
 import CookbooksPage from './pages/CookbooksPage.jsx';
 import CookbookDetailPage from './pages/CookbookDetailPage.jsx';
+import PublishedCookbookPage from './pages/PublishedCookbookPage.jsx';
 import ShoppingPage from './pages/ShoppingPage.jsx';
 import SharedRecipePage from './pages/SharedRecipePage.jsx';
 import SharedCookbookPage from './pages/SharedCookbookPage.jsx';
@@ -200,6 +201,7 @@ export default function App() {
           <Route path="/recipes/:id/edit" element={<EditRecipePage />} />
           <Route path="/plan" element={<MealPlanPage />} />
           <Route path="/cookbooks" element={<CookbooksPage />} />
+          <Route path="/cookbooks/published/:id" element={<PublishedCookbookPage />} />
           <Route path="/cookbooks/:id" element={<CookbookDetailPage />} />
           <Route path="/shopping" element={<ShoppingPage />} />
           <Route path="/import" element={<ImportPage />} />

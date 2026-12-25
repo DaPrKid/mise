@@ -28,6 +28,13 @@ import {
 } from '../shared/recipeSearch.js';
 import { importFromUrl, importFromVideo, importFromPaste, importFromPhoto, importFromPdf, ImportError } from './importer.js';
 import { findWebRecipes, siteSitemap, WebSearchError } from './websearch.js';
+import {
+  listPublishedCookbooks,
+  getPublishedCookbook,
+  getPublishedRecipe,
+  publishedUrlKey,
+  PublishedError
+} from './publishedCookbooks.js';
 import { transcribeSamples } from './transcribe.js';
 import {
   hashPassword,
@@ -1013,6 +1020,39 @@ app.post('/api/recipes/:id/save', (req, res) => {
   res.status(201).json({ recipe: copy, existing: false });
 });
 
+/* ---------------------------- Published cookbooks ------------------------- */
+
+app.get('/api/published/cookbooks', (req, res) => {
+  res.json({ cookbooks: listPublishedCookbooks() });
+});
+
+app.get('/api/published/cookbooks/:id', asyncRoute(async (req, res) => {
+  res.json({ cookbook: await getPublishedCookbook(req.params.id) });
+}));
+
+app.post('/api/published/cookbooks/:id/recipe', asyncRoute(async (req, res) => {
+  const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
+  res.json(await getPublishedRecipe(req.params.id, req.body?.url, { reader }));
+}));
+
+// Saves a published web recipe as your own copy. The copy can be edited, planned and cooked like any recipe.
+app.post('/api/published/cookbooks/:id/save', asyncRoute(async (req, res) => {
+  const kitchen = req.kitchen;
+  const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
+  const found = await getPublishedRecipe(req.params.id, req.body?.url, { reader });
+  const targetKey = publishedUrlKey(found.url);
+  const existing = kitchen.recipes.find((recipe) => publishedUrlKey(recipe.sourceUrl) === targetKey);
+  if (existing) return res.json({ recipe: existing, existing: true });
+  const draft = found.recipe || {};
+  if (!Array.isArray(draft.ingredients) || !draft.ingredients.length || !Array.isArray(draft.steps) || !draft.steps.length) {
+    throw new ApiError(422, 'We could not read the full recipe from that page. Open the original page and use the bookmarklet or paste the text.');
+  }
+  const recipe = sanitizeRecipePayload({ ...draft, private: false });
+  kitchen.recipes.unshift(recipe);
+  saveStore();
+  res.status(201).json({ recipe, existing: false });
+}));
+
 /* -------------------------------- Discover -------------------------------- */
 
 function catalogItemForKitchen(item, addedByCatalogId) {
@@ -1880,7 +1920,7 @@ if (fs.existsSync(path.join(distDir, 'index.html'))) {
 
 app.use((error, req, res, next) => {
   if (res.headersSent) return next(error);
-  if (error instanceof ApiError || error instanceof ImportError || error instanceof WebSearchError) {
+  if (error instanceof ApiError || error instanceof ImportError || error instanceof WebSearchError || error instanceof PublishedError) {
     return res.status(error.status || 400).json({ error: error.message });
   }
   if (error?.type === 'entity.parse.failed') {
