@@ -93,7 +93,7 @@ export default function CookbooksPage() {
           <p className="eyebrow">Your shelf</p>
           <h1>Cookbooks</h1>
           <p className="lede">
-            Little collections for the way you cook. Sort recipes into shelves, or look through published cookbooks from famous cooks and bakers.
+            Little collections for the way you cook. Sort recipes into shelves, or look through published cookbooks from cooks and bakers around the world.
           </p>
         </div>
         <button type="button" className="btn btn-primary btn-lg" onClick={() => setModalOpen(true)}>
@@ -137,12 +137,12 @@ export default function CookbooksPage() {
         </div>
       )}
 
-      <section className="community-shelf published-shelf" aria-label="Published cookbooks from famous cooks and bakers">
+      <section className="community-shelf published-shelf" aria-label="Published cookbooks from cooks and bakers around the world">
         <div className="community-shelf-head">
           <p className="eyebrow">Published cookbooks</p>
-          <h2>Cookbooks from famous cooks and bakers.</h2>
+          <h2>Cookbooks from cooks and bakers around the world.</h2>
           <p className="community-shelf-note">
-            Recipe collections that famous cooks and bakers publish on the web, from BBC Food and their own sites. Open one to look at its recipes. Save any recipe you like to your kitchen.
+            Recipe collections published on cooks' own sites and on BBC Food. Pick a cuisine or a kind of food, like Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Open one to look at its recipes. Save any recipe you like to your kitchen.
           </p>
         </div>
         {published.loading ? (
