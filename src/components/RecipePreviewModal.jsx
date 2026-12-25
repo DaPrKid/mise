@@ -2,16 +2,27 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   BookOpen,
+  CalendarDays,
+  Check,
   Clock,
   Download,
   ExternalLink,
   Globe,
   LoaderCircle,
   RefreshCw,
+  ShoppingBasket,
   Users
 } from 'lucide-react';
 import Modal from './Modal.jsx';
 import { CATEGORY_META, formatAmount, formatDuration, totalTime } from '../lib/format.js';
+import { convertAmount } from '../lib/convert.js';
+
+function localDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 // Shows one recipe before saving. It works for web recipes and for recipes from another kitchen.
 // When a site blocks reading, people can paste the recipe text and finish the import inside the same box.
@@ -36,12 +47,20 @@ export default function RecipePreviewModal({
   onSave,
   onRetry,
   onUsePaste,
-  previewNote = ''
+  previewNote = '',
+  units = 'original',
+  onAddToPlan,
+  onAddToShopping,
+  actionBusy = ''
 }) {
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [pasteBusy, setPasteBusy] = useState(false);
   const [pasteError, setPasteError] = useState('');
+  const [planOpen, setPlanOpen] = useState(false);
+  const [planDate, setPlanDate] = useState(() => localDateKey());
+  const [planMeal, setPlanMeal] = useState('dinner');
+  const [planServings, setPlanServings] = useState(4);
 
   useEffect(() => {
     if (!open) {
@@ -49,12 +68,22 @@ export default function RecipePreviewModal({
       setPasteText('');
       setPasteError('');
       setPasteBusy(false);
+      setPlanOpen(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    setPlanOpen(false);
+    setPlanDate(localDateKey());
+    setPlanMeal(['breakfast', 'lunch', 'dinner'].includes(recipe?.category) ? recipe.category : 'dinner');
+    setPlanServings(Number(recipe?.baseServings) || 4);
+  }, [open, recipe?.title, recipe?.category, recipe?.baseServings]);
 
   const canPaste = Boolean(onUsePaste);
   const categoryMeta = recipe ? CATEGORY_META[recipe.category] : null;
   const minutes = recipe ? totalTime(recipe) : 0;
+  const costPerServing = Number(recipe?.estimatedCost?.perServing) || 0;
   const pasteBoxVisible = canPaste && (pasteOpen || (Boolean(error) && !recipe));
 
   const submitPaste = async () => {
@@ -153,6 +182,11 @@ export default function RecipePreviewModal({
                   </span>
                 ) : null}
                 {categoryMeta ? <span>{categoryMeta.label}</span> : null}
+                {costPerServing > 0 ? (
+                  <span title="Rough supermarket estimate in US dollars">
+                    About ${costPerServing.toFixed(2)} a serving
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -160,13 +194,17 @@ export default function RecipePreviewModal({
               <h3>Ingredients</h3>
               <ul className="ingredient-list">
                 {(recipe.ingredients || []).map((ingredient, index) => {
+                  const shown =
+                    units === 'metric'
+                      ? convertAmount(ingredient.amount, ingredient.unit, 'metric')
+                      : { amount: ingredient.amount, unit: ingredient.unit };
                   const amount =
-                    ingredient.amount !== null && ingredient.amount !== undefined && ingredient.amount !== ''
-                      ? formatAmount(ingredient.amount)
+                    shown.amount !== null && shown.amount !== undefined && shown.amount !== ''
+                      ? formatAmount(shown.amount)
                       : '';
                   const unit =
-                    ingredient.unit && !['whole', 'item', 'items'].includes(String(ingredient.unit).toLowerCase())
-                      ? String(ingredient.unit)
+                    shown.unit && !['whole', 'item', 'items'].includes(String(shown.unit).toLowerCase())
+                      ? String(shown.unit)
                       : '';
                   return (
                     <li key={`${ingredient.name}-${index}`}>
@@ -216,6 +254,33 @@ export default function RecipePreviewModal({
                   Use pasted text instead
                 </button>
               ) : null}
+              {onAddToShopping ? (
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  onClick={onAddToShopping}
+                  disabled={actionBusy === 'shop' || saving}
+                >
+                  {actionBusy === 'shop' ? (
+                    <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                  ) : (
+                    <ShoppingBasket size={15} aria-hidden="true" />
+                  )}
+                  {actionBusy === 'shop' ? 'Adding to list…' : 'Add to shopping list'}
+                </button>
+              ) : null}
+              {onAddToPlan ? (
+                <button
+                  type="button"
+                  className="btn btn-soft"
+                  onClick={() => setPlanOpen((value) => !value)}
+                  disabled={actionBusy === 'plan' || saving}
+                  aria-expanded={planOpen}
+                >
+                  <CalendarDays size={15} aria-hidden="true" />
+                  Add to meal plan
+                </button>
+              ) : null}
               {savedRecipe ? (
                 <Link to={`/recipes/${savedRecipe.id}`} className="btn btn-primary" onClick={onClose}>
                   <BookOpen size={15} aria-hidden="true" />
@@ -232,6 +297,75 @@ export default function RecipePreviewModal({
                 </button>
               ) : null}
             </div>
+
+            {planOpen && onAddToPlan ? (
+              <div className="published-plan-box">
+                <h3>Add to your meal plan</h3>
+                <p>
+                  This saves “{recipe.title || title}” to your kitchen if it is not there yet, then adds it to your
+                  plan.
+                </p>
+                <div className="published-plan-fields">
+                  <label>
+                    <span>Day</span>
+                    <input
+                      type="date"
+                      className="input"
+                      value={planDate}
+                      onChange={(event) => setPlanDate(event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Meal</span>
+                    <select
+                      className="input select"
+                      value={planMeal}
+                      onChange={(event) => setPlanMeal(event.target.value)}
+                    >
+                      <option value="breakfast">Breakfast</option>
+                      <option value="lunch">Lunch</option>
+                      <option value="dinner">Dinner</option>
+                    </select>
+                  </label>
+                  <label>
+                    <span>Servings</span>
+                    <input
+                      type="number"
+                      className="input"
+                      min="1"
+                      max="500"
+                      value={planServings}
+                      onChange={(event) => setPlanServings(event.target.value)}
+                    />
+                  </label>
+                </div>
+                <div className="modal-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    onClick={() => setPlanOpen(false)}
+                    disabled={actionBusy === 'plan'}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() =>
+                      onAddToPlan({ date: planDate, meal: planMeal, servings: Number(planServings) || 1 })
+                    }
+                    disabled={actionBusy === 'plan' || !planDate}
+                  >
+                    {actionBusy === 'plan' ? (
+                      <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Check size={15} aria-hidden="true" />
+                    )}
+                    {actionBusy === 'plan' ? 'Adding…' : 'Add to plan'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
           </>
         ) : !loading && !canPaste ? (
           <div className="published-modal-state">

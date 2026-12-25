@@ -109,12 +109,13 @@ let diskCache = null;
 
 function readDiskCache() {
   if (diskCache) return diskCache;
-  const loaded = { lists: {}, images: {} };
+  const loaded = { lists: {}, images: {}, health: null };
   try {
     const parsed = JSON.parse(fs.readFileSync(DISK_CACHE_FILE, 'utf8'));
     if (parsed && typeof parsed === 'object') {
       loaded.lists = parsed.lists && typeof parsed.lists === 'object' ? parsed.lists : {};
       loaded.images = parsed.images && typeof parsed.images === 'object' ? parsed.images : {};
+      loaded.health = parsed.health && typeof parsed.health === 'object' ? parsed.health : null;
     }
   } catch {
     // First run, or the file cannot be read. Start fresh.
@@ -127,7 +128,7 @@ function writeDiskCache() {
   try {
     fs.mkdirSync(dataDir, { recursive: true });
     const tmp = `${DISK_CACHE_FILE}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(diskCache || { lists: {}, images: {} }), 'utf8');
+    fs.writeFileSync(tmp, JSON.stringify(diskCache || { lists: {}, images: {}, health: null }), 'utf8');
     fs.renameSync(tmp, DISK_CACHE_FILE);
   } catch {
     // A cache that cannot be saved does not stop the cookbook from working.
@@ -664,6 +665,40 @@ function foodTypesFor(recipe) {
   return textTypes.length ? textTypes : ['Main dishes'];
 }
 
+// Last source check result for one cookbook, or null when it was never checked.
+function storedHealthFor(cookbookId) {
+  const health = readDiskCache().health;
+  if (!health || !Array.isArray(health.results)) return null;
+  const found = health.results.find((item) => item.id === cookbookId);
+  if (!found) return null;
+  return {
+    ok: Boolean(found.ok),
+    checkedAt: typeof health.checkedAt === 'string' ? health.checkedAt : found.updatedAt || '',
+    error: found.ok ? '' : String(found.error || 'Could not load this cookbook right now.')
+  };
+}
+
+// The built-in cookbook reads no outside site, so it is always healthy.
+function cookbookHealth(item) {
+  if (item.kind === 'simple') {
+    const stored = storedHealthFor(item.id);
+    return { ok: true, checkedAt: (stored && stored.checkedAt) || new Date().toISOString(), error: '' };
+  }
+  return storedHealthFor(item.id);
+}
+
+// Summary of the last stored source check, for the cookbook list page.
+export function publishedHealthSnapshot() {
+  const health = readDiskCache().health;
+  if (!health || typeof health !== 'object') return null;
+  return {
+    checkedAt: typeof health.checkedAt === 'string' ? health.checkedAt : '',
+    total: Number(health.total) || 0,
+    healthy: Number(health.healthy) || 0,
+    failed: Number(health.failed) || 0
+  };
+}
+
 function publicMeta(item) {
   return {
     id: item.id,
@@ -674,7 +709,8 @@ function publicMeta(item) {
     sourceUrl: item.sourceUrl,
     accent: item.accent,
     tags: COOKBOOK_TAGS[item.id] || [],
-    builtin: item.kind === 'simple'
+    builtin: item.kind === 'simple',
+    health: cookbookHealth(item)
   };
 }
 
@@ -1111,11 +1147,9 @@ export function listPublishedCookbooks() {
   return COOKBOOKS.map(publicMeta);
 }
 
-function publishedPage(
-  cookbook,
-  pool,
-  { page = 0, type = '', seenUrls = null, q = '', hideSaved = false, savedKeys = new Set() } = {}
-) {
+// Applies the food-type filter and search words to a full recipe pool.
+// The cookbook page and server tasks such as a planned week use the same rules.
+function matchingPool(pool, { type = '', q = '' } = {}) {
   const typeCounts = new Map();
   for (const recipe of pool) {
     for (const name of foodTypesFor(recipe)) typeCounts.set(name, (typeCounts.get(name) || 0) + 1);
@@ -1133,6 +1167,34 @@ function publishedPage(
       return terms.every((term) => haystack.includes(term));
     });
   }
+  return { chosen, activeType, foodTypes };
+}
+
+// Built-in recipes carry their full draft, so the cookbook works without a second request or a network.
+function recipeWithDraft(cookbook, recipe) {
+  if (cookbook.kind !== 'simple') return recipe;
+  const draft = getSimpleRecipeDraft(recipe.url);
+  return draft ? { ...recipe, draft: { ...draft, title: cleanRecipeTitle(draft.title) } } : recipe;
+}
+
+// The full filtered recipe pool for server tasks such as a planned week or pantry matches.
+export async function publishedPoolFor(id, { type = '', q = '' } = {}) {
+  const cookbook = findCookbook(id);
+  const pool = await recipesFor(cookbook);
+  return matchingPool(pool, { type, q }).chosen.map((recipe) => ({
+    ...recipeWithDraft(cookbook, recipe),
+    types: foodTypesFor(recipe),
+    builtin: Boolean(recipe.builtin)
+  }));
+}
+
+function publishedPage(
+  cookbook,
+  pool,
+  { page = 0, type = '', seenUrls = null, q = '', hideSaved = false, savedKeys = new Set() } = {}
+) {
+  const { chosen: matched, activeType, foodTypes } = matchingPool(pool, { type, q });
+  let chosen = matched;
   const savedSet = savedKeys instanceof Set ? savedKeys : new Set();
   if (hideSaved && savedSet.size) {
     chosen = chosen.filter((recipe) => !savedSet.has(publishedUrlKey(recipe.url)));
@@ -1143,7 +1205,7 @@ function publishedPage(
   const seen = Array.isArray(seenUrls) ? new Set(seenUrls.map(publishedUrlKey).filter(Boolean)) : null;
   const isNewFor = (recipe) => Boolean(seen && seen.size && !seen.has(publishedUrlKey(recipe.url)));
   const recipes = chosen.slice(start, start + PUBLISHED_PAGE_SIZE).map((recipe) => ({
-    ...recipe,
+    ...recipeWithDraft(cookbook, recipe),
     types: foodTypesFor(recipe),
     isNew: isNewFor(recipe)
   }));
@@ -1319,6 +1381,7 @@ export async function searchPublishedCookbooks({ q = '', tag = '', hideSaved = f
         description: recipe.description || '',
         types: recipeTypes,
         builtin: Boolean(recipe.builtin),
+        health: meta.health || null,
         saved
       });
     }
@@ -1377,8 +1440,28 @@ export async function checkPublishedHealth({ persist = true } = {}) {
   await Promise.all(Array.from({ length: 5 }, worker));
   results.sort((a, b) => COOKBOOKS.findIndex((c) => c.id === a.id) - COOKBOOKS.findIndex((c) => c.id === b.id));
   const broken = results.filter((item) => !item.ok);
+  const checkedAt = new Date().toISOString();
+  if (persist) {
+    // Keep the last check result with the list cache, so cookbook cards can show a source that is down.
+    const cache = readDiskCache();
+    cache.health = {
+      checkedAt,
+      total: results.length,
+      healthy: results.length - broken.length,
+      failed: broken.length,
+      results: results.map((item) => ({
+        id: item.id,
+        ok: Boolean(item.ok),
+        recipeCount: item.recipeCount || 0,
+        ms: item.ms || 0,
+        error: item.error || '',
+        updatedAt: item.updatedAt || checkedAt
+      }))
+    };
+    writeDiskCache();
+  }
   return {
-    checkedAt: new Date().toISOString(),
+    checkedAt,
     startedAt,
     total: results.length,
     healthy: results.length - broken.length,

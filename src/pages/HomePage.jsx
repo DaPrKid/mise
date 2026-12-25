@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
 import {
   ArrowRight,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import RecipeCard from '../components/RecipeCard.jsx';
 import CookbookCard from '../components/CookbookCard.jsx';
+import { api } from '../api.js';
 import {
   CATEGORY_META,
   formatDuration,
@@ -43,6 +45,27 @@ export default function HomePage() {
   const units = data.settings?.units === 'metric' ? 'metric' : 'original';
   const pantryKeys = pantryKeySet(data.pantry || []);
   const openItems = shopping.filter((item) => !item.checked && !isPantryItem(item, pantryKeys));
+  const [followsWithNew, setFollowsWithNew] = useState([]);
+
+  // New recipes in followed cookbooks are extra information. The home page still works if this call fails.
+  useEffect(() => {
+    let active = true;
+    api
+      .publishedFollows()
+      .then((response) => {
+        if (!active) return;
+        const fresh = (response.follows || []).filter((item) => Number(item.newCount) > 0);
+        setFollowsWithNew(fresh);
+      })
+      .catch(() => {
+        // Ignore. Offline or a server problem should not change the home page.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const totalNewRecipes = followsWithNew.reduce((sum, item) => sum + Number(item.newCount || 0), 0);
 
   const featured =
     recipes.find((recipe) => recipe.catalogId === 'lemon-herb-chicken') ||
@@ -191,6 +214,38 @@ export default function HomePage() {
           </div>
         </section>
       )}
+
+      {followsWithNew.length > 0 ? (
+        <section className="home-section" aria-label="New recipes in cookbooks you follow">
+          <Link
+            to={followsWithNew.length === 1 ? `/cookbooks/published/${followsWithNew[0].id}` : '/cookbooks'}
+            className="home-follows-card"
+          >
+            <span className="icon-chip soft home-follows-icon">
+              <Sparkles size={20} aria-hidden="true" />
+            </span>
+            <div className="home-follows-copy">
+              <p className="hero-panel-label">New from cookbooks you follow</p>
+              <h3>
+                {totalNewRecipes} new {totalNewRecipes === 1 ? 'recipe' : 'recipes'} to look at.
+              </h3>
+              <ul className="home-follows-list">
+                {followsWithNew.map((item) => (
+                  <li key={item.id}>
+                    <strong>{item.title}</strong>
+                    <span>{item.newCount} new</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="hero-panel-copy">Open your cookbooks to see them.</p>
+            </div>
+            <span className="hero-panel-link home-follows-link">
+              Open cookbooks
+              <ArrowRight size={16} aria-hidden="true" />
+            </span>
+          </Link>
+        </section>
+      ) : null}
 
       <section className="home-section">
         <div className="section-heading">

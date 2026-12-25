@@ -25,7 +25,9 @@ import {
   MAX_TIME_OPTIONS,
   searchRecipes,
   matchedIngredients,
-  suggestionsFor
+  suggestionsFor,
+  normalizeText,
+  singularize
 } from '../shared/recipeSearch.js';
 import { importFromUrl, importFromVideo, importFromPaste, importFromPhoto, importFromPdf, ImportError } from './importer.js';
 import { findWebRecipes, siteSitemap, WebSearchError } from './websearch.js';
@@ -35,6 +37,8 @@ import {
   getPublishedCookbookPool,
   refreshPublishedCookbook,
   getPublishedRecipe,
+  publishedPoolFor,
+  publishedHealthSnapshot,
   summarizeFollows,
   searchPublishedCookbooks,
   checkPublishedHealth,
@@ -252,6 +256,15 @@ function sharedRecipeForViewer(recipe, ownerName) {
   return { ...rest, readOnly: true, sharedBy: ownerName };
 }
 
+// Rough cost estimate in US dollars from a built-in recipe draft. Optional on other recipes.
+function cleanEstimatedCost(value) {
+  if (!value || typeof value !== 'object') return null;
+  const total = Number(value.total);
+  const perServing = Number(value.perServing);
+  if (!Number.isFinite(total) || total < 0 || !Number.isFinite(perServing) || perServing < 0) return null;
+  return { currency: 'USD', total: roundAmount(total, 2), perServing: roundAmount(perServing, 2) };
+}
+
 function sanitizeRecipePayload(body, existing = null) {
   const title = cleanString(body.title, 160);
   if (!title) throw new ApiError(400, 'Give the recipe a title.');
@@ -328,6 +341,7 @@ function sanitizeRecipePayload(body, existing = null) {
     steps,
     equipment,
     tags,
+    estimatedCost: cleanEstimatedCost(body.estimatedCost !== undefined ? body.estimatedCost : existing?.estimatedCost),
     sourceType: cleanString(body.sourceType, 20) || existing?.sourceType || 'manual',
     sourceName: cleanString(body.sourceName, 120) || existing?.sourceName || 'Your kitchen',
     sourceUrl: cleanString(body.sourceUrl, 2000) || existing?.sourceUrl || '',
@@ -1036,7 +1050,8 @@ app.get('/api/published/cookbooks', (req, res) => {
   const followed = new Set((req.kitchen.favoriteCookbooks || []).map((item) => item.id));
   res.json({
     cookbooks: listPublishedCookbooks().map((item) => ({ ...item, followed: followed.has(item.id) })),
-    tags: PUBLISHED_TAGS
+    tags: PUBLISHED_TAGS,
+    healthSnapshot: publishedHealthSnapshot()
   });
 });
 
@@ -1285,6 +1300,218 @@ app.post('/api/published/cookbooks/:id/save', asyncRoute(async (req, res) => {
   saveStore();
   res.status(201).json({ recipe, existing: false });
 }));
+
+/* --------------------- Plan and shop from a cookbook --------------------- */
+
+// Saves a recipe from a published cookbook to the kitchen, or returns the copy that is already saved.
+async function savePublishedCopy(kitchen, cookbookId, rawUrl, reader) {
+  const found = await getPublishedRecipe(cookbookId, rawUrl, { reader });
+  const targetKey = publishedUrlKey(found.url);
+  const existing = kitchen.recipes.find((recipe) => publishedUrlKey(recipe.sourceUrl) === targetKey);
+  if (existing) return { recipe: existing, existing: true, url: found.url };
+  const draft = found.recipe || {};
+  if (!Array.isArray(draft.ingredients) || !draft.ingredients.length || !Array.isArray(draft.steps) || !draft.steps.length) {
+    throw new ApiError(422, 'We could not read the full recipe from that page. Open the original page and paste the recipe text into the preview box.');
+  }
+  const recipe = sanitizeRecipePayload({ ...draft, private: false });
+  kitchen.recipes.unshift(recipe);
+  return { recipe, existing: false, url: found.url };
+}
+
+function safeServings(value, fallback) {
+  const n = Math.round(Number(value) || Number(fallback) || 4);
+  return Math.min(500, Math.max(1, n));
+}
+
+function newMealEntry(recipe, date, meal, servings) {
+  return {
+    id: newId('mp'),
+    date,
+    meal,
+    recipeId: recipe.id,
+    servings: safeServings(servings, recipe.baseServings),
+    cookedAt: null,
+    leftoverServings: 0,
+    createdAt: new Date().toISOString()
+  };
+}
+
+function shiftDateKey(dateKeyValue, offset) {
+  const date = new Date(`${dateKeyValue}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+// Adds one cookbook recipe to the meal plan. The recipe is saved to the kitchen first if needed.
+app.post(
+  '/api/published/cookbooks/:id/plan',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const date = String(req.body?.date || '');
+    const meal = String(req.body?.meal || '');
+    if (!isValidDateKey(date)) throw new ApiError(400, 'Choose a valid day for this meal.');
+    if (!MEALS.includes(meal)) throw new ApiError(400, 'Choose breakfast, lunch or dinner.');
+    const reader = { mode: kitchen.settings?.reader || 'auto', url: kitchen.settings?.readerUrl || '' };
+    const { recipe, existing: alreadySaved } = await savePublishedCopy(kitchen, String(req.params.id || '').trim(), req.body?.url, reader);
+    const duplicate = kitchen.mealPlan.find(
+      (entry) => entry.date === date && entry.meal === meal && entry.recipeId === recipe.id
+    );
+    if (duplicate) {
+      saveStore();
+      return res.json({ entry: duplicate, recipe, existing: alreadySaved, duplicate: true, mealPlan: kitchen.mealPlan });
+    }
+    const entry = newMealEntry(recipe, date, meal, req.body?.servings);
+    kitchen.mealPlan.push(entry);
+    saveStore();
+    res.status(201).json({ entry, recipe, existing: alreadySaved, duplicate: false, mealPlan: kitchen.mealPlan });
+  })
+);
+
+// Adds the ingredients of one cookbook recipe to the shopping list. The recipe is saved to the kitchen first if needed.
+app.post(
+  '/api/published/cookbooks/:id/shopping',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const servings = Number(req.body?.servings);
+    if (!Number.isFinite(servings) || servings <= 0 || servings > 500) {
+      throw new ApiError(400, 'Choose a valid number of servings.');
+    }
+    const reader = { mode: kitchen.settings?.reader || 'auto', url: kitchen.settings?.readerUrl || '' };
+    const { recipe, existing } = await savePublishedCopy(kitchen, String(req.params.id || '').trim(), req.body?.url, reader);
+    const { addedLines, newItems } = addRecipeToShopping(kitchen, recipe, servings);
+    saveStore();
+    res.json({ recipe, existing, shopping: kitchen.shopping, addedLines, newItems, servings, recipeId: recipe.id });
+  })
+);
+
+// Plans several days from one cookbook. It uses the active food-type filter and search words when given.
+// Recipes that suit the meal type come first, then the rest of the filtered list.
+app.post(
+  '/api/published/cookbooks/:id/plan-week',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const id = String(req.params.id || '').trim();
+    const meal = MEALS.includes(String(req.body?.meal || '')) ? String(req.body.meal) : 'dinner';
+    const wantedDays = Math.min(7, Math.max(1, Math.round(Number(req.body?.days) || 5)));
+    const startRaw = String(req.body?.start || '');
+    const start = isValidDateKey(startRaw) ? startRaw : new Date().toISOString().slice(0, 10);
+    const type = cleanString(req.body?.type, 60);
+    const q = cleanString(req.body?.q, 120);
+    const pool = await publishedPoolFor(id, { type, q });
+    if (!pool.length) {
+      throw new ApiError(422, 'No recipes match that filter. Clear the filter and try again.');
+    }
+    const suitable = pool.filter((recipe) => recipe.draft?.category === meal);
+    const ordered = [...suitable, ...pool.filter((recipe) => !suitable.includes(recipe))];
+    const days = Math.min(wantedDays, ordered.length);
+    const startIndex = Math.floor(Date.now() / 86400000) % ordered.length;
+    const reader = { mode: kitchen.settings?.reader || 'auto', url: kitchen.settings?.readerUrl || '' };
+    const planned = [];
+    let skipped = 0;
+    let savedCount = 0;
+    for (let i = 0; i < days; i += 1) {
+      const date = shiftDateKey(start, i);
+      const pick = ordered[(startIndex + i) % ordered.length];
+      const { recipe, existing } = await savePublishedCopy(kitchen, id, pick.url, reader);
+      if (!existing) savedCount += 1;
+      const duplicate = kitchen.mealPlan.find(
+        (entry) => entry.date === date && entry.meal === meal && entry.recipeId === recipe.id
+      );
+      if (duplicate) {
+        skipped += 1;
+        continue;
+      }
+      const entry = newMealEntry(recipe, date, meal, req.body?.servings);
+      kitchen.mealPlan.push(entry);
+      planned.push({ date, title: recipe.title, recipeId: recipe.id, entryId: entry.id });
+    }
+    saveStore();
+    res.status(201).json({
+      meal,
+      start,
+      end: shiftDateKey(start, days - 1),
+      days,
+      planned,
+      skipped,
+      savedCount,
+      mealPlan: kitchen.mealPlan
+    });
+  })
+);
+
+// "What can I make?" uses the kitchen pantry and the full ingredients of the built-in cookbook.
+function pantryTokens(value) {
+  return normalizeText(value)
+    .split(' ')
+    .filter(Boolean)
+    .map((word) => singularize(word));
+}
+
+function ingredientInPantry(ingredientName, pantryItems) {
+  const ingTokens = pantryTokens(ingredientName);
+  if (!ingTokens.length) return false;
+  const ingText = ` ${ingTokens.join(' ')} `;
+  return pantryItems.some((item) => {
+    const tokens = item.tokens;
+    if (!tokens.length) return false;
+    if (tokens.length === 1) return ingTokens.includes(tokens[0]);
+    if (ingText.includes(` ${tokens.join(' ')} `)) return true;
+    return tokens.every((token) => ingTokens.includes(token));
+  });
+}
+
+app.get(
+  '/api/published/cookbooks/:id/make',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const id = String(req.params.id || '').trim();
+    const pool = await publishedPoolFor(id, {
+      type: cleanString(req.query.type, 60),
+      q: cleanString(req.query.q, 120)
+    });
+    const pantry = (kitchen.pantry || [])
+      .filter((item) => item && item.name)
+      .map((item) => ({ id: item.id, name: item.name, tokens: pantryTokens(item.name) }));
+    const results = [];
+    for (const item of pool) {
+      const draft = item.draft;
+      if (!draft) continue;
+      const ingredients = draft.ingredients || [];
+      const missing = [];
+      let have = 0;
+      for (const ingredient of ingredients) {
+        if (ingredientInPantry(ingredient.name, pantry)) have += 1;
+        else missing.push(ingredient.name + (ingredient.note ? ` (${ingredient.note})` : ''));
+      }
+      results.push({
+        title: item.title,
+        url: item.url,
+        image: item.image || draft.image || '',
+        category: item.category || '',
+        description: item.description || '',
+        types: item.types || [],
+        builtin: Boolean(item.builtin),
+        costPerServing: item.costPerServing ?? draft.estimatedCost?.perServing ?? null,
+        total: ingredients.length,
+        have,
+        missingCount: missing.length,
+        missing: missing.slice(0, 8),
+        canMake: missing.length === 0,
+        draft
+      });
+    }
+    if (pool.length && !results.length) {
+      throw new ApiError(400, 'Pantry matches work with Simple Recipes. Other cookbooks read their full recipes one at a time.');
+    }
+    results.sort((a, b) => a.missingCount - b.missingCount || b.have - a.have || a.title.localeCompare(b.title));
+    res.json({
+      pantryCount: pantry.length,
+      total: results.length,
+      canMake: results.filter((item) => item.canMake).length,
+      results
+    });
+  })
+);
 
 /* -------------------------------- Discover -------------------------------- */
 
@@ -2203,7 +2430,29 @@ app.use((error, req, res, next) => {
   res.status(500).json({ error: 'Something went wrong. Please try again.' });
 });
 
+// Checks every cookbook source once a day in the background, so cookbook cards can show a source that is down.
+// The result is kept on disk with the cookbook cache. Set MISE_HEALTH_SCHEDULE=off to turn this off.
+function scheduleCookbookHealth() {
+  if (String(process.env.MISE_HEALTH_SCHEDULE || '').toLowerCase() === 'off') return;
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  const run = async () => {
+    try {
+      const snapshot = publishedHealthSnapshot();
+      if (snapshot?.checkedAt && Date.now() - Date.parse(snapshot.checkedAt) < DAY_MS - 60 * 1000) return;
+      const result = await checkPublishedHealth({ persist: true });
+      console.log(`Cookbook sources checked: ${result.healthy}/${result.total} OK.`);
+    } catch (error) {
+      console.error('Cookbook source check failed:', error.message);
+    }
+  };
+  const first = setTimeout(run, 45 * 1000);
+  first.unref?.();
+  const timer = setInterval(run, DAY_MS);
+  timer.unref?.();
+}
+
 app.listen(port, '0.0.0.0', () => {
   console.log(`mise cookbook is running at http://0.0.0.0:${port}`);
   console.log(`Data file: ${getDataFile()}`);
+  scheduleCookbookHealth();
 });

@@ -1,9 +1,37 @@
 // A built-in cookbook of simple recipes. It does not read any outside site.
 // Each recipe is original, with a full ingredient list and method so it opens and saves like other published recipes.
 // There are two recipes for every food type in the cookbook filter.
+// Each recipe has a photo in public/simple-recipes and a rough cost estimate in US dollars per serving.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SIMPLE_SOURCE_NAME = 'mise kitchen';
 const SIMPLE_SOURCE_URL = '';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const imageDir = path.resolve(here, '..', 'public', 'simple-recipes');
+
+// The photo is used only when the file is there, so a missing image never breaks a recipe.
+function imageFor(def) {
+  const rel = `/simple-recipes/${def.slug}.jpg`;
+  try {
+    if (fs.existsSync(path.join(imageDir, `${def.slug}.jpg`))) return rel;
+  } catch {
+    // Use no image when the folder cannot be read.
+  }
+  return '';
+}
+
+// Rough supermarket prices in USD sit in each recipe's prices list, one value per ingredient line.
+function costFor(def) {
+  const prices = Array.isArray(def.prices) ? def.prices : [];
+  const total = Math.round(
+    def.ingredients.reduce((sum, line, index) => sum + (Number(prices[index]) || 0), 0) * 100
+  ) / 100;
+  const perServing = Math.round((total / Math.max(1, Number(def.baseServings) || 1)) * 100) / 100;
+  return { currency: 'USD', total, perServing };
+}
 
 function ingredient([amount, unit, name, note = '']) {
   return { amount, unit, name, note };
@@ -14,7 +42,8 @@ function draftFor(def) {
     title: def.title,
     description: def.description,
     category: def.category,
-    image: '',
+    image: imageFor(def),
+    estimatedCost: costFor(def),
     prepTime: def.prepTime,
     cookTime: def.cookTime,
     baseServings: def.baseServings,
@@ -33,11 +62,12 @@ function listItemFor(def) {
   return {
     title: def.title,
     url: `${SIMPLE_SOURCE_BASE}${def.slug}`,
-    image: '',
+    image: imageFor(def),
     category: def.type,
     description: def.description,
     types: [def.type],
-    builtin: true
+    builtin: true,
+    costPerServing: costFor(def).perServing
   };
 }
 
@@ -52,6 +82,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 10,
     baseServings: 2,
+    prices: [0.15,  0.3,  0.25,  0.03,  0.15,  0],
     ingredients: [
       [1, 'cup', 'plain flour'],
       [1, 'cup', 'milk'],
@@ -78,6 +109,7 @@ const DEFINITIONS = [
     prepTime: 2,
     cookTime: 5,
     baseServings: 2,
+    prices: [1.0,  0.15,  0.04,  0,  0.02,  0.3],
     ingredients: [
       [4, '', 'eggs'],
       [1, 'tbsp', 'butter'],
@@ -106,6 +138,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 20,
     baseServings: 4,
+    prices: [0.15,  0.4,  0.1,  1.8,  0.5,  0.01,  0,  0.02],
     ingredients: [
       [1, 'tbsp', 'olive oil'],
       [1, '', 'onion', 'chopped'],
@@ -134,6 +167,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 20,
     baseServings: 4,
+    prices: [0.15,  0.4,  0.1,  1.5,  1.0,  0.05,  0,  0.02],
     ingredients: [
       [1, 'tbsp', 'olive oil'],
       [1, '', 'onion', 'chopped'],
@@ -164,6 +198,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 0,
     baseServings: 4,
+    prices: [1.5,  0.75,  1.0,  0.3,  0.15,  0,  0.02],
     ingredients: [
       [1, 'head', 'romaine lettuce', 'chopped'],
       [1, '', 'cucumber', 'sliced'],
@@ -190,6 +225,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 0,
     baseServings: 2,
+    prices: [2.6,  0.3,  0.15,  0.25,  0,  0.02,  0.6],
     ingredients: [
       [2, 'cans', 'tuna', 'drained'],
       [3, 'tbsp', 'mayonnaise'],
@@ -218,6 +254,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 8,
     baseServings: 4,
+    prices: [1.8,  0.3,  0,  0.02],
     ingredients: [
       [500, 'g', 'green beans', 'trimmed'],
       [2, 'tbsp', 'butter'],
@@ -241,6 +278,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 18,
     baseServings: 4,
+    prices: [0.15,  0.4,  0.4,  0.5,  0],
     ingredients: [
       [1, 'tbsp', 'butter'],
       [1, '', 'onion', 'chopped'],
@@ -268,6 +306,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 10,
     baseServings: 4,
+    prices: [0.3,  0.6,  0.02,  0,  0.15],
     ingredients: [
       [2, 'cups', 'plain flour', 'plus extra for dusting'],
       [1, 'cup', 'plain yogurt'],
@@ -293,6 +332,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 8,
     baseServings: 4,
+    prices: [0.6,  0.45,  0.1,  0.15,  0],
     ingredients: [
       [4, 'slices', 'bread'],
       [3, 'tbsp', 'butter', 'softened'],
@@ -319,6 +359,7 @@ const DEFINITIONS = [
     prepTime: 3,
     cookTime: 2,
     baseServings: 1,
+    prices: [0.08,  0.2,  0.03,  0.08,  0.08,  0.01,  0],
     ingredients: [
       [4, 'tbsp', 'plain flour'],
       [2, 'tbsp', 'cocoa powder'],
@@ -345,6 +386,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 0,
     baseServings: 4,
+    prices: [1.0,  0.5,  1.0,  0.2,  0.15],
     ingredients: [
       [2, '', 'apples', 'chopped'],
       [2, '', 'bananas', 'sliced'],
@@ -370,6 +412,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 55,
     baseServings: 8,
+    prices: [0.75,  0.25,  0.25,  0.75,  0.15,  0.02,  0],
     ingredients: [
       [3, '', 'bananas', 'mashed'],
       [1, 'cup', 'sugar'],
@@ -398,6 +441,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 15,
     baseServings: 6,
+    prices: [0.3,  0.03,  0,  0.45,  1.2,  0.23],
     ingredients: [
       [2, 'cups', 'plain flour'],
       [2, 'tsp', 'baking powder'],
@@ -427,6 +471,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 15,
     baseServings: 4,
+    prices: [1.0,  0.3,  0.15,  0.9,  0.1,  0,  0.02],
     ingredients: [
       [400, 'g', 'spaghetti'],
       [2, 'tbsp', 'olive oil'],
@@ -454,6 +499,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 15,
     baseServings: 4,
+    prices: [0.8,  0.3,  0.04,  0.6,  2.4,  0,  0.02],
     ingredients: [
       [300, 'g', 'macaroni'],
       [2, 'tbsp', 'butter'],
@@ -483,6 +529,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 12,
     baseServings: 2,
+    prices: [7.0,  0.15,  0.6,  0,  0.02],
     ingredients: [
       [2, '', 'salmon fillets'],
       [1, 'tbsp', 'olive oil'],
@@ -507,6 +554,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 6,
     baseServings: 2,
+    prices: [6.0,  0.3,  0.15,  0.15,  0.15,  0],
     ingredients: [
       [300, 'g', 'shrimp', 'peeled'],
       [2, 'tbsp', 'butter'],
@@ -534,6 +582,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 15,
     baseServings: 4,
+    prices: [2.0,  0.3,  0,  0.02],
     ingredients: [
       [4, '', 'corn cobs', 'husks left on'],
       [2, 'tbsp', 'butter'],
@@ -557,6 +606,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 15,
     baseServings: 2,
+    prices: [4.5,  0.15,  0.6,  0,  0.02],
     ingredients: [
       [2, '', 'pork chops'],
       [1, 'tbsp', 'olive oil'],
@@ -584,6 +634,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 20,
     baseServings: 2,
+    prices: [5.0,  0.15,  0.05,  0.03,  0,  0.02],
     ingredients: [
       [2, '', 'chicken breasts'],
       [1, 'tbsp', 'olive oil'],
@@ -610,6 +661,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 10,
     baseServings: 4,
+    prices: [5.0,  0.15,  1.5,  0.25,  0.1,  0.05],
     ingredients: [
       [2, '', 'chicken breasts', 'sliced'],
       [1, 'tbsp', 'vegetable oil'],
@@ -638,6 +690,7 @@ const DEFINITIONS = [
     prepTime: 3,
     cookTime: 4,
     baseServings: 1,
+    prices: [0.3,  0.6,  0.15],
     ingredients: [
       [2, 'slices', 'bread'],
       [2, 'slices', 'cheddar cheese'],
@@ -660,6 +713,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 5,
     baseServings: 2,
+    prices: [0.8,  1.0,  0.6,  0.5,  0.3],
     ingredients: [
       [2, '', 'large flour tortillas'],
       [1, 'can', 'black beans', 'drained and rinsed'],
@@ -686,6 +740,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 30,
     baseServings: 4,
+    prices: [4.5,  1.5,  0.4,  0.3,  0.05,  0,  0.02],
     ingredients: [
       [8, '', 'sausages'],
       [4, '', 'potatoes', 'cut into chunks'],
@@ -713,6 +768,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 10,
     baseServings: 4,
+    prices: [6.0,  0.15,  1.5,  0.25,  0.1,  0.03],
     ingredients: [
       [400, 'g', 'beef strips'],
       [1, 'tbsp', 'vegetable oil'],
@@ -741,6 +797,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 0,
     baseServings: 6,
+    prices: [1.0,  0.3,  0.3,  0.05,  0,  0,  0.02],
     ingredients: [
       [1, 'can', 'chickpeas', 'drained and rinsed'],
       [2, 'tbsp', 'olive oil', 'plus extra to serve'],
@@ -767,6 +824,7 @@ const DEFINITIONS = [
     prepTime: 3,
     cookTime: 5,
     baseServings: 4,
+    prices: [0.35,  0.15,  0.01],
     ingredients: [
       [0.5, 'cup', 'popcorn kernels'],
       [2, 'tbsp', 'vegetable oil'],
@@ -792,6 +850,7 @@ const DEFINITIONS = [
     prepTime: 10,
     cookTime: 0,
     baseServings: 4,
+    prices: [2.0,  0.07,  0,  0.1,  0.5],
     ingredients: [
       [4, '', 'lemons', 'juiced'],
       [0.25, 'cup', 'sugar'],
@@ -816,6 +875,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 0,
     baseServings: 2,
+    prices: [0.25,  1.2,  0.3,  0.5,  0.07],
     ingredients: [
       [1, '', 'banana'],
       [1, 'cup', 'frozen berries'],
@@ -842,6 +902,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 20,
     baseServings: 4,
+    prices: [0.15,  0.4,  0.1,  0.2,  0.9,  1.0,  0.25,  0],
     ingredients: [
       [1, 'tbsp', 'vegetable oil'],
       [1, '', 'onion', 'chopped'],
@@ -870,6 +931,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 25,
     baseServings: 4,
+    prices: [0.15,  0.4,  0.1,  2.0,  0.9,  0.1,  0.05,  0],
     ingredients: [
       [1, 'tbsp', 'olive oil'],
       [1, '', 'onion', 'chopped'],
@@ -900,6 +962,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 15,
     baseServings: 4,
+    prices: [0.5,  1.0,  0.5,  1.0,  1.2,  1.0],
     ingredients: [
       [2, 'cups', 'cooked rice'],
       [1, 'can', 'black beans', 'drained and rinsed'],
@@ -925,6 +988,7 @@ const DEFINITIONS = [
     prepTime: 5,
     cookTime: 50,
     baseServings: 4,
+    prices: [1.6,  0.15,  0.3,  1.2,  0,  0.02],
     ingredients: [
       [4, '', 'large potatoes'],
       [1, 'tbsp', 'olive oil'],

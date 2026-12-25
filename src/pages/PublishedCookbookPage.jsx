@@ -2,18 +2,24 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   BookOpen,
+  CalendarDays,
+  Check,
   ChevronLeft,
+  CircleAlert,
   Download,
   ExternalLink,
   Globe,
   LoaderCircle,
   RefreshCw,
   Search,
+  ShoppingBasket,
   SlidersHorizontal,
   Sparkles,
   Star,
-  Users
+  Users,
+  UtensilsCrossed
 } from 'lucide-react';
+import Modal from '../components/Modal.jsx';
 import RecipePreviewModal from '../components/RecipePreviewModal.jsx';
 import PublishedRecipeCard from '../components/PublishedRecipeCard.jsx';
 import { api } from '../api.js';
@@ -27,6 +33,13 @@ function urlKey(value) {
   } catch {
     return raw.replace(/\/+$/, '');
   }
+}
+
+function localDateKey(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 function formatDate(value) {
@@ -55,6 +68,12 @@ export default function PublishedCookbookPage() {
   const [foodType, setFoodType] = useState('');
   const [filterBusy, setFilterBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [actionBusy, setActionBusy] = useState('');
+  const [pantryOn, setPantryOn] = useState(false);
+  const [pantry, setPantry] = useState({ loading: false, error: '', data: null });
+  const [planWeekOpen, setPlanWeekOpen] = useState(false);
+  const [planWeek, setPlanWeek] = useState({ start: localDateKey(), days: 5, meal: 'dinner' });
+  const [planWeekBusy, setPlanWeekBusy] = useState(false);
   const filtersReadyRef = useRef(false);
   const filterSeqRef = useRef(0);
 
@@ -62,14 +81,23 @@ export default function PublishedCookbookPage() {
     let active = true;
     filterSeqRef.current += 1;
     setFilterBusy(false);
-    setState({ loading: true, error: '', cookbook: null });
+    setState({ loading: true, error: '', cookbook: null, offline: false });
     setQuery('');
     setHideSaved(false);
     setFoodType('');
+    setPantryOn(false);
+    setPantry({ loading: false, error: '', data: null });
     api
       .publishedCookbook(id)
       .then((response) => {
-        if (active) setState({ loading: false, error: '', cookbook: response.cookbook });
+        if (active) {
+          setState({
+            loading: false,
+            error: '',
+            cookbook: response.cookbook,
+            offline: Boolean(response.offline)
+          });
+        }
       })
       .catch((error) => {
         if (active) {
@@ -102,6 +130,14 @@ export default function PublishedCookbookPage() {
     setSelected(recipe);
     setPreviewError('');
     if (previews[recipe.url]) return;
+    // Built-in recipes carry their full draft in the list, so they open right away and work offline.
+    if (recipe.draft) {
+      setPreviews((previous) => ({
+        ...previous,
+        [recipe.url]: { recipe: recipe.draft, notice: '', pastedText: '' }
+      }));
+      return;
+    }
     setPreviewLoading(true);
     try {
       const response = await api.publishedRecipe(id, recipe.url);
@@ -119,6 +155,13 @@ export default function PublishedCookbookPage() {
   const retryPreview = async () => {
     if (!selected) return;
     setPreviewError('');
+    if (selected.draft) {
+      setPreviews((previous) => ({
+        ...previous,
+        [selected.url]: { recipe: selected.draft, notice: '', pastedText: '' }
+      }));
+      return;
+    }
     setPreviewLoading(true);
     try {
       const response = await api.publishedRecipe(id, selected.url);
@@ -148,7 +191,7 @@ export default function PublishedCookbookPage() {
   };
 
   const closePreview = () => {
-    if (saving) return;
+    if (saving || actionBusy) return;
     setSelected(null);
     setPreviewError('');
     setPreviewLoading(false);
@@ -178,6 +221,81 @@ export default function PublishedCookbookPage() {
       notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddToPlan = async ({ date, meal, servings }) => {
+    if (!selected || !previewRecipe || actionBusy) return;
+    setActionBusy('plan');
+    try {
+      const { recipe: saved, duplicate } = await api.addPublishedToPlan(id, selected.url, { date, meal, servings });
+      await refresh();
+      const dayLabel = new Date(`${date}T12:00:00`).toLocaleDateString(undefined, {
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric'
+      });
+      notify(
+        duplicate
+          ? `“${saved.title}” is already planned for ${dayLabel} ${meal}.`
+          : `“${saved.title}” was added to your meal plan for ${dayLabel} ${meal}.`
+      );
+      setSelected(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your meal plan.', 'error');
+    } finally {
+      setActionBusy('');
+    }
+  };
+
+  const handleAddToShopping = async () => {
+    if (!selected || !previewRecipe || actionBusy) return;
+    setActionBusy('shop');
+    try {
+      const servings = Number(previewRecipe.baseServings) || 4;
+      const result = await api.addPublishedToShopping(id, selected.url, servings);
+      await refresh();
+      notify(
+        `Added ${result.addedLines} ${result.addedLines === 1 ? 'ingredient' : 'ingredients'} from “${result.recipe.title}” to your shopping list.`
+      );
+      setSelected(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your shopping list.', 'error');
+    } finally {
+      setActionBusy('');
+    }
+  };
+
+  const handlePlanWeek = async () => {
+    if (!cookbook || planWeekBusy) return;
+    setPlanWeekBusy(true);
+    try {
+      const result = await api.planPublishedWeek(id, {
+        start: planWeek.start,
+        days: Number(planWeek.days) || 5,
+        meal: planWeek.meal,
+        type: foodType,
+        q: query.trim()
+      });
+      await refresh();
+      setPlanWeekOpen(false);
+      const meals = result.planned.length;
+      const savedText = result.savedCount
+        ? ` Saved ${result.savedCount} ${result.savedCount === 1 ? 'recipe' : 'recipes'} to your kitchen.`
+        : '';
+      const skippedText = result.skipped
+        ? ` Skipped ${result.skipped} already in the plan.`
+        : '';
+      notify(
+        meals
+          ? `Added ${meals} ${meals === 1 ? 'meal' : 'meals'} to your meal plan.${savedText}${skippedText}`
+          : `Those meals are already in your plan.${skippedText}`
+      );
+      if (meals) navigate('/plan');
+    } catch (error) {
+      notify(error.message || 'Could not plan meals from this cookbook just now.', 'error');
+    } finally {
+      setPlanWeekBusy(false);
     }
   };
 
@@ -345,6 +463,30 @@ export default function PublishedCookbookPage() {
     }
   };
 
+  useEffect(() => {
+    if (!pantryOn || !cookbook?.builtin) return undefined;
+    let active = true;
+    setPantry((previous) => ({ ...previous, loading: true, error: '' }));
+    const timer = window.setTimeout(async () => {
+      try {
+        const data = await api.publishedMake(id, { type: foodType, q: query.trim() });
+        if (active) setPantry({ loading: false, error: '', data });
+      } catch (error) {
+        if (active) {
+          setPantry({
+            loading: false,
+            error: error.message || 'Could not match your pantry just now.',
+            data: null
+          });
+        }
+      }
+    }, 250);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pantryOn, id, foodType, query, cookbook?.builtin]);
+
   if (state.loading) {
     return (
       <div className="page">
@@ -393,6 +535,7 @@ export default function PublishedCookbookPage() {
 
   const accent = cookbook.accent || '#c65f3c';
   const updatedText = formatDate(cookbook.updatedAt);
+  const units = data.settings?.units === 'metric' ? 'metric' : 'original';
 
   return (
     <div className="page published-cookbook-page">
@@ -483,9 +626,45 @@ export default function PublishedCookbookPage() {
               )}
               {refreshing ? 'Refreshing…' : 'Refresh recipes'}
             </button>
+            <button
+              type="button"
+              className="btn btn-soft btn-lg"
+              onClick={() => {
+                setPlanWeek({ start: localDateKey(), days: 5, meal: 'dinner' });
+                setPlanWeekOpen(true);
+              }}
+              disabled={filterBusy || refreshing}
+            >
+              <CalendarDays size={17} aria-hidden="true" />
+              Plan a week
+            </button>
           </div>
         </div>
       </section>
+
+      {state.offline ? (
+        <div className="published-offline-note" role="status">
+          <Globe size={15} aria-hidden="true" />
+          <span>
+            You are offline. Showing the Simple Recipes list saved on this device. Recipes still open and read. Saving,
+            planning and shopping need a connection.
+          </span>
+        </div>
+      ) : null}
+
+      {cookbook.health && cookbook.health.ok === false ? (
+        <div className="published-health-alert" role="status">
+          <CircleAlert size={17} aria-hidden="true" />
+          <div>
+            <strong>Source is down</strong>
+            <span>
+              {cookbook.health.error || 'The source site did not answer at the last check.'}
+              {cookbook.health.checkedAt ? ` Checked ${formatDate(cookbook.health.checkedAt)}.` : ''} Recipes saved on
+              this server stay available.
+            </span>
+          </div>
+        </div>
+      ) : null}
 
       {cookbook.followed && cookbook.newCount > 0 ? (
         <div className="find-new-banner" role="status">
@@ -532,9 +711,21 @@ export default function PublishedCookbookPage() {
               Looking through all recipes…
             </span>
           ) : null}
+          {cookbook.builtin ? (
+            <button
+              type="button"
+              className={`btn btn-soft btn-sm published-pantry-toggle ${pantryOn ? 'is-active' : ''}`}
+              onClick={() => setPantryOn((value) => !value)}
+              aria-pressed={pantryOn}
+            >
+              {pantryOn ? <Check size={15} aria-hidden="true" /> : <UtensilsCrossed size={15} aria-hidden="true" />}
+              {pantryOn ? 'Showing pantry matches' : 'Cook with my pantry'}
+            </button>
+          ) : null}
         </div>
       ) : null}
 
+      {!(pantryOn && cookbook.builtin) ? (
       <div className="results-bar published-bar">
         <p>
           <strong>{filtered.length}</strong> {filtered.length === 1 ? 'recipe' : 'recipes'}
@@ -584,8 +775,105 @@ export default function PublishedCookbookPage() {
           ) : null}
         </div>
       </div>
+      ) : null}
 
-      {filtered.length > 0 ? (
+      {pantryOn && cookbook.builtin ? (
+        <section className="published-pantry-panel" aria-label="Recipes from your pantry">
+          <div className="pantry-panel-head">
+            <div>
+              <p className="eyebrow">From your pantry</p>
+              <h2>What can I make?</h2>
+              <p className="published-pantry-note">
+                {pantry.data
+                  ? pantry.data.pantryCount === 0
+                    ? 'Your pantry is empty. Add the items you always have at home to see what you can cook.'
+                    : `You have ${pantry.data.pantryCount} ${pantry.data.pantryCount === 1 ? 'item' : 'items'} in your pantry. ${
+                        pantry.data.canMake > 0
+                          ? `${pantry.data.canMake} ${pantry.data.canMake === 1 ? 'recipe needs' : 'recipes need'} nothing more.`
+                          : 'Add a few staples to see more matches.'
+                      }`
+                  : 'Checking your pantry items against these recipes.'}
+              </p>
+            </div>
+            <div className="published-pantry-tools">
+              <label className="search-field compact published-pantry-search">
+                <Search size={16} aria-hidden="true" />
+                <span className="sr-only">Search pantry matches</span>
+                <input
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="Filter matches…"
+                />
+              </label>
+              <Link to="/shopping" className="btn btn-soft btn-sm">
+                <ShoppingBasket size={15} aria-hidden="true" />
+                Edit pantry
+              </Link>
+            </div>
+          </div>
+          {pantry.loading ? (
+            <p className="side-empty community-shelf-note">
+              <LoaderCircle size={16} className="spin" aria-hidden="true" /> Looking through the recipes…
+            </p>
+          ) : pantry.error ? (
+            <p className="mini-empty">{pantry.error}</p>
+          ) : !pantry.data ? (
+            <p className="mini-empty">Could not check your pantry just now.</p>
+          ) : pantry.data.pantryCount === 0 ? (
+            <div className="empty-state">
+              <span className="empty-icon">
+                <UtensilsCrossed size={24} aria-hidden="true" />
+              </span>
+              <h2>Your pantry is empty.</h2>
+              <p>Add the items you always have at home on the Shopping page. Then come back to see what you can cook.</p>
+              <Link to="/shopping" className="btn btn-soft">
+                Open shopping list
+              </Link>
+            </div>
+          ) : pantry.data.total === 0 ? (
+            <p className="mini-empty">No recipes match this filter. Clear the filter or search to see all pantry matches.</p>
+          ) : (
+            <div className="published-pantry-list">
+              {pantry.data.results.map((item) => (
+                <article key={item.url} className={`pantry-match ${item.canMake ? 'is-ready' : ''}`}>
+                  <span className="published-recipe-thumb">
+                    {item.image ? (
+                      <img src={item.image} alt="" loading="lazy" />
+                    ) : (
+                      <span className="published-thumb-letter" aria-hidden="true">
+                        {item.title.charAt(0)}
+                      </span>
+                    )}
+                  </span>
+                  <div className="pantry-match-body">
+                    <span className="published-recipe-kicker">
+                      {item.category}
+                      {item.costPerServing ? ` · about $${Number(item.costPerServing).toFixed(2)} a serving` : ''}
+                    </span>
+                    <h3>{item.title}</h3>
+                    <p className="pantry-match-have">
+                      You have {item.have} of {item.total} ingredients.
+                    </p>
+                    {item.canMake ? (
+                      <p className="pantry-match-ready">
+                        <Check size={14} aria-hidden="true" /> Ready to cook with what you have.
+                      </p>
+                    ) : (
+                      <p className="pantry-match-missing">
+                        Missing {item.missingCount}: {item.missing.join(', ')}
+                        {item.missingCount > item.missing.length ? '…' : ''}
+                      </p>
+                    )}
+                  </div>
+                  <button type="button" className="btn btn-soft btn-sm" onClick={() => openPreview(item)}>
+                    View recipe
+                  </button>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : filtered.length > 0 ? (
         <div className="published-recipe-grid">
           {filtered.map((recipe) => {
             const saved = savedByUrl.get(urlKey(recipe.url));
@@ -631,7 +919,92 @@ export default function PublishedCookbookPage() {
         onSave={handleSave}
         onRetry={retryPreview}
         onUsePaste={selected?.builtin ? undefined : handleUsePaste}
+        units={units}
+        onAddToPlan={handleAddToPlan}
+        onAddToShopping={handleAddToShopping}
+        actionBusy={actionBusy}
       />
+
+      <Modal
+        open={planWeekOpen}
+        onClose={() => {
+          if (!planWeekBusy) setPlanWeekOpen(false);
+        }}
+        label="Plan meals from this cookbook"
+      >
+        <div className="published-planweek-modal">
+          <p className="eyebrow">Meal plan</p>
+          <h2>Plan a week from this cookbook.</h2>
+          <p className="community-shelf-note">
+            Choose the days and the meal. Recipes are added to your meal plan and saved to your kitchen if they are not
+            there yet.{' '}
+            {foodType || query.trim()
+              ? `It uses your current filter (${[foodType, query.trim() ? `search “${query.trim()}”` : '']
+                  .filter(Boolean)
+                  .join(', ')}).`
+              : 'It uses the whole cookbook.'}
+          </p>
+          <div className="published-plan-fields">
+            <label>
+              <span>Start day</span>
+              <input
+                type="date"
+                className="input"
+                value={planWeek.start}
+                onChange={(event) => setPlanWeek((previous) => ({ ...previous, start: event.target.value }))}
+              />
+            </label>
+            <label>
+              <span>Meal</span>
+              <select
+                className="input select"
+                value={planWeek.meal}
+                onChange={(event) => setPlanWeek((previous) => ({ ...previous, meal: event.target.value }))}
+              >
+                <option value="breakfast">Breakfast</option>
+                <option value="lunch">Lunch</option>
+                <option value="dinner">Dinner</option>
+              </select>
+            </label>
+            <label>
+              <span>Days</span>
+              <input
+                type="number"
+                className="input"
+                min="1"
+                max="7"
+                value={planWeek.days}
+                onChange={(event) => setPlanWeek((previous) => ({ ...previous, days: event.target.value }))}
+              />
+            </label>
+          </div>
+          <div className="modal-actions">
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setPlanWeekOpen(false)}
+              disabled={planWeekBusy}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handlePlanWeek}
+              disabled={planWeekBusy || !planWeek.start}
+            >
+              {planWeekBusy ? (
+                <LoaderCircle size={15} className="spin" aria-hidden="true" />
+              ) : (
+                <CalendarDays size={15} aria-hidden="true" />
+              )}
+              {planWeekBusy
+                ? 'Adding to your plan…'
+                : `Add ${Math.min(7, Math.max(1, Number(planWeek.days) || 5))} meals`}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

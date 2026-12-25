@@ -147,6 +147,28 @@ export const api = {
     }),
   publishedRecipe: (id, url) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),
+  addPublishedToPlan: (id, url, { date, meal, servings }) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/plan`, {
+      method: 'POST',
+      body: { url, date, meal, servings }
+    }),
+  addPublishedToShopping: (id, url, servings) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/shopping`, {
+      method: 'POST',
+      body: { url, servings }
+    }),
+  planPublishedWeek: (id, { start = '', days = 5, meal = 'dinner', servings = '', type = '', q = '' } = {}) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/plan-week`, {
+      method: 'POST',
+      body: { start, days, meal, servings, type, q }
+    }),
+  publishedMake: (id, { type = '', q = '' } = {}) => {
+    const params = new URLSearchParams();
+    if (type) params.set('type', type);
+    if (q) params.set('q', q);
+    const query = params.toString();
+    return request(`/api/published/cookbooks/${encodeURIComponent(id)}/make${query ? `?${query}` : ''}`);
+  },
   savePublishedRecipe: (id, url, options = {}) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/save`, {
       method: 'POST',

@@ -1,8 +1,9 @@
-/* mise service worker: keeps the app shell and last kitchen state for offline reading. */
-const VERSION = 'mise-shell-v17';
+/* mise service worker: keeps the app shell, last kitchen state and Simple Recipes for offline reading. */
+const VERSION = 'mise-shell-v18';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 const API_CACHE = `${VERSION}-api`;
+const SIMPLE_RECIPES_API = '/api/published/cookbooks/simple-recipes';
 const SHELL_FILES = [
   '/',
   '/index.html',
@@ -19,6 +20,7 @@ self.addEventListener('install', (event) => {
       .open(SHELL_CACHE)
       .then((cache) => cache.addAll(SHELL_FILES.map((url) => new Request(url, { cache: 'reload' }))))
       .catch(() => {})
+      .then(() => preCacheSimpleRecipes())
       .then(() => self.skipWaiting())
   );
 });
@@ -33,6 +35,20 @@ self.addEventListener('activate', (event) => {
       .then(() => self.clients.claim())
   );
 });
+
+// Saves the built-in Simple Recipes list so its recipes open without a network connection.
+// A logged-out install cannot read the list. That must not stop the install.
+async function preCacheSimpleRecipes() {
+  try {
+    const response = await fetch(SIMPLE_RECIPES_API, { credentials: 'same-origin' });
+    if (response && response.ok) {
+      const cache = await caches.open(API_CACHE);
+      await cache.put(SIMPLE_RECIPES_API, response.clone());
+    }
+  } catch {
+    // Try again on the first online visit from the cookbook page.
+  }
+}
 
 async function networkFirst(request, cacheName, fallbackUrl) {
   const cache = await caches.open(cacheName);
@@ -61,6 +77,13 @@ async function cacheFirst(request) {
   return response;
 }
 
+function offlineJsonError(message) {
+  return new Response(JSON.stringify({ error: message }), {
+    status: 503,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
@@ -81,10 +104,30 @@ self.addEventListener('fetch', (event) => {
             headers.set('X-Mise-Offline', '1');
             return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
           }
-          return new Response(JSON.stringify({ error: 'You are offline and no saved copy is available yet.' }), {
-            status: 503,
-            headers: { 'Content-Type': 'application/json' }
-          });
+          return offlineJsonError('You are offline and no saved copy is available yet.');
+        }
+      })()
+    );
+    return;
+  }
+
+  // Simple Recipes: keep the last good list and serve it when the network is down.
+  if (url.origin === self.location.origin && url.pathname === SIMPLE_RECIPES_API && !url.search) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(API_CACHE);
+        try {
+          const response = await fetch(request);
+          if (response && response.ok) await cache.put(SIMPLE_RECIPES_API, response.clone());
+          return response;
+        } catch {
+          const cached = await cache.match(SIMPLE_RECIPES_API);
+          if (cached) {
+            const headers = new Headers(cached.headers);
+            headers.set('X-Mise-Offline', '1');
+            return new Response(cached.body, { status: cached.status, statusText: cached.statusText, headers });
+          }
+          return offlineJsonError('You are offline and Simple Recipes has not been saved on this device yet.');
         }
       })()
     );

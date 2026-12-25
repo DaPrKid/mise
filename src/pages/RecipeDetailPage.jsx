@@ -481,6 +481,11 @@ export default function RecipeDetailPage() {
           </div>
           <h1>{recipe.title}</h1>
           <p className="detail-desc">{recipe.description}</p>
+          {Number(recipe.estimatedCost?.perServing) > 0 ? (
+            <p className="detail-cost-note">
+              Rough cost: about ${Number(recipe.estimatedCost.perServing).toFixed(2)} a serving (US dollars).
+            </p>
+          ) : null}
           {readOnly ? (
             <p className="visibility-note">
               <Users size={14} aria-hidden="true" />

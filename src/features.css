@@ -6022,3 +6022,338 @@
     padding-bottom: 0;
   }
 }
+
+/* Home card for new recipes in followed cookbooks, and source health notes on cookbook cards */
+.home-follows-card {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--surface);
+  color: inherit;
+  text-decoration: none;
+  transition: border-color 0.15s ease;
+}
+
+.home-follows-card:hover {
+  border-color: #c65f3c;
+}
+
+.home-follows-icon {
+  flex: 0 0 auto;
+}
+
+.home-follows-copy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.home-follows-copy h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.25rem;
+  font-weight: 550;
+}
+
+.home-follows-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink-soft);
+  font-size: 0.84rem;
+}
+
+.home-follows-list li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.home-follows-list span {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: #b54a2b;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.home-follows-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #b54a2b;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.published-health-line {
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.published-health-line.has-failures {
+  color: #8a3a2a;
+  font-weight: 600;
+}
+
+.published-health-badge-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 8px;
+}
+
+.published-health-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  align-self: flex-start;
+  padding: 2px 9px;
+  border: 1px solid #e6c3b8;
+  border-radius: 999px;
+  background: #fbeee9;
+  color: #8a3a2a;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.published-health-error {
+  color: var(--muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .home-follows-card {
+    flex-wrap: wrap;
+  }
+
+  .home-follows-link {
+    padding-left: 48px;
+  }
+}
+
+/* Cookbook planning, pantry matches, cost notes, offline and source health notes */
+.published-offline-note,
+.published-health-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 14px 0 0;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--ink-soft);
+  font-size: 0.87rem;
+  line-height: 1.45;
+}
+
+.published-offline-note svg,
+.published-health-alert svg {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+
+.published-health-alert {
+  border-color: #e6c3b8;
+  background: #fbeee9;
+  color: #8a3a2a;
+}
+
+.published-health-alert div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.published-health-alert strong {
+  font-weight: 700;
+}
+
+.published-pantry-toggle.is-active {
+  border-color: #b9d6c1;
+  color: #2f6a4b;
+}
+
+.published-pantry-panel {
+  display: grid;
+  gap: 14px;
+  margin-top: 18px;
+}
+
+.pantry-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+.pantry-panel-head h2 {
+  margin: 2px 0 4px;
+  font-family: var(--display);
+}
+
+.published-pantry-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.published-pantry-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.published-pantry-list {
+  display: grid;
+  gap: 10px;
+}
+
+.pantry-match {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.pantry-match.is-ready {
+  border-color: #b9d6c1;
+}
+
+.pantry-match .published-recipe-thumb {
+  flex: 0 0 auto;
+}
+
+.pantry-match-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pantry-match-body h3 {
+  margin: 0;
+  font-family: var(--display);
+  font-size: 1.1rem;
+}
+
+.pantry-match-have {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+
+.pantry-match-missing {
+  margin: 2px 0 0;
+  color: #8a3a2a;
+  font-size: 0.84rem;
+}
+
+.pantry-match-ready {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 2px 0 0;
+  color: #2f6a4b;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.published-cost-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: #b54a2b;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.detail-cost-note {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.published-plan-box {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.published-plan-box h3 {
+  margin: 0 0 4px;
+  font-family: var(--display);
+  font-size: 1.05rem;
+}
+
+.published-plan-box p {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.published-plan-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.published-plan-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.published-planweek-modal {
+  padding: 4px 2px;
+}
+
+.published-planweek-modal h2 {
+  margin: 4px 0 8px;
+  font-family: var(--display);
+}
+
+.published-planweek-modal .published-plan-fields {
+  margin: 14px 0 4px;
+}
+
+@media (max-width: 720px) {
+  .published-plan-fields {
+    grid-template-columns: 1fr;
+  }
+
+  .pantry-match {
+    flex-wrap: wrap;
+  }
+
+  .pantry-match .btn {
+    margin-left: auto;
+  }
+}

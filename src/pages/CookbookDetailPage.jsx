@@ -66,6 +66,7 @@ export default function CookbookDetailPage() {
   const [published, setPublished] = useState({ loading: false, error: '', cookbook: null });
   const [pubPreview, setPubPreview] = useState(null);
   const [savingPub, setSavingPub] = useState(false);
+  const [pubActionBusy, setPubActionBusy] = useState('');
   const [publishedRefreshing, setPublishedRefreshing] = useState(false);
   const publishedSourceId = cookbook?.publishedSource?.cookbookId || '';
 
@@ -281,6 +282,52 @@ export default function CookbookDetailPage() {
       notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
     } finally {
       setSavingPub(false);
+    }
+  };
+
+  const addPublishedToPlan = async ({ date, meal, servings }) => {
+    if (!pubPreview?.item || !publishedSourceId || pubActionBusy) return;
+    setPubActionBusy('plan');
+    try {
+      const { recipe: saved, duplicate } = await api.addPublishedToPlan(publishedSourceId, pubPreview.item.url, {
+        date,
+        meal,
+        servings
+      });
+      await refresh();
+      const dayLabel = new Date(`${date}T12:00:00`).toLocaleDateString(undefined, {
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric'
+      });
+      notify(
+        duplicate
+          ? `“${saved.title}” is already planned for ${dayLabel} ${meal}.`
+          : `“${saved.title}” was added to your meal plan for ${dayLabel} ${meal}.`
+      );
+      setPubPreview(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your meal plan.', 'error');
+    } finally {
+      setPubActionBusy('');
+    }
+  };
+
+  const addPublishedToShopping = async () => {
+    if (!pubPreview?.item || !publishedSourceId || !pubPreview.recipe || pubActionBusy) return;
+    setPubActionBusy('shop');
+    try {
+      const servings = Number(pubPreview.recipe.baseServings) || 4;
+      const result = await api.addPublishedToShopping(publishedSourceId, pubPreview.item.url, servings);
+      await refresh();
+      notify(
+        `Added ${result.addedLines} ${result.addedLines === 1 ? 'ingredient' : 'ingredients'} from “${result.recipe.title}” to your shopping list.`
+      );
+      setPubPreview(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your shopping list.', 'error');
+    } finally {
+      setPubActionBusy('');
     }
   };
 
@@ -719,7 +766,7 @@ export default function CookbookDetailPage() {
       <RecipePreviewModal
         open={Boolean(pubPreview)}
         onClose={() => {
-          if (!savingPub) setPubPreview(null);
+          if (!savingPub && !pubActionBusy) setPubPreview(null);
         }}
         accent={cookbook.publishedSource?.accent || cookbook.accent || '#c65f3c'}
         eyebrow={
@@ -739,6 +786,10 @@ export default function CookbookDetailPage() {
         onSave={savePublishedToCookbook}
         onRetry={retryPublishedPreview}
         onUsePaste={pubPreview?.item?.builtin ? undefined : handlePublishedPaste}
+        units={data.settings?.units === 'metric' ? 'metric' : 'original'}
+        onAddToPlan={addPublishedToPlan}
+        onAddToShopping={addPublishedToShopping}
+        actionBusy={pubActionBusy}
       />
     </div>
   );

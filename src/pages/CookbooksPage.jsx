@@ -4,6 +4,7 @@ import {
   BookMarked,
   BookOpen,
   ChevronDown,
+  CircleAlert,
   Download,
   Globe,
   LoaderCircle,
@@ -39,6 +40,13 @@ function followsMap(list) {
 
 const EMPTY_SEARCH = { loading: false, error: '', results: [], total: 0, shown: 0, scanned: 0, totalCookbooks: 0, failed: [] };
 
+function formatHealthTime(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
 export default function CookbooksPage() {
   const { data, refresh, notify } = useOutletContext();
   const navigate = useNavigate();
@@ -46,6 +54,7 @@ export default function CookbooksPage() {
   const [community, setCommunity] = useState({ loading: true, error: '', cookbooks: [] });
   const [published, setPublished] = useState({ loading: true, error: '', cookbooks: [] });
   const [publishedTags, setPublishedTags] = useState([]);
+  const [healthSnapshot, setHealthSnapshot] = useState(null);
   const [follows, setFollows] = useState({});
   const [showAllPublished, setShowAllPublished] = useState(false);
   const [addingId, setAddingId] = useState('');
@@ -57,6 +66,7 @@ export default function CookbooksPage() {
   const [pubSearch, setPubSearch] = useState(EMPTY_SEARCH);
   const [pubPreview, setPubPreview] = useState(null);
   const [savingPreview, setSavingPreview] = useState(false);
+  const [previewActionBusy, setPreviewActionBusy] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -87,6 +97,7 @@ export default function CookbooksPage() {
         if (active) {
           setPublished({ loading: false, error: '', cookbooks: response.cookbooks || [] });
           setPublishedTags(response.tags || []);
+          setHealthSnapshot(response.healthSnapshot || null);
         }
       })
       .catch((error) => {
@@ -295,6 +306,56 @@ export default function CookbooksPage() {
     );
   };
 
+  const previewRecipeForPlan = pubPreview?.recipe || null;
+
+  const addPreviewToPlan = async ({ date, meal, servings }) => {
+    if (!pubPreview?.item || previewActionBusy) return;
+    const { item } = pubPreview;
+    setPreviewActionBusy('plan');
+    try {
+      const { recipe: saved, duplicate } = await api.addPublishedToPlan(item.cookbookId, item.url, {
+        date,
+        meal,
+        servings
+      });
+      await refresh();
+      const dayLabel = new Date(`${date}T12:00:00`).toLocaleDateString(undefined, {
+        weekday: 'long',
+        month: 'short',
+        day: 'numeric'
+      });
+      notify(
+        duplicate
+          ? `“${saved.title}” is already planned for ${dayLabel} ${meal}.`
+          : `“${saved.title}” was added to your meal plan for ${dayLabel} ${meal}.`
+      );
+      setPubPreview(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your meal plan.', 'error');
+    } finally {
+      setPreviewActionBusy('');
+    }
+  };
+
+  const addPreviewToShopping = async () => {
+    if (!pubPreview?.item || !previewRecipeForPlan || previewActionBusy) return;
+    const { item } = pubPreview;
+    setPreviewActionBusy('shop');
+    try {
+      const servings = Number(previewRecipeForPlan.baseServings) || 4;
+      const result = await api.addPublishedToShopping(item.cookbookId, item.url, servings);
+      await refresh();
+      notify(
+        `Added ${result.addedLines} ${result.addedLines === 1 ? 'ingredient' : 'ingredients'} from “${result.recipe.title}” to your shopping list.`
+      );
+      setPubPreview(null);
+    } catch (error) {
+      notify(error.message || 'Could not add that recipe to your shopping list.', 'error');
+    } finally {
+      setPreviewActionBusy('');
+    }
+  };
+
   const savePublishedPreview = async () => {
     if (!pubPreview?.item || savingPreview) return;
     const { item, pastedText } = pubPreview;
@@ -323,6 +384,7 @@ export default function CookbooksPage() {
     : published.cookbooks;
   const shownCookbooks = showAllPublished || pubTag ? visibleCookbooks : visibleCookbooks.slice(0, 8);
   const previewSaved = pubPreview ? savedByUrl.get(urlKey(pubPreview.item.url)) : null;
+  const units = data.settings?.units === 'metric' ? 'metric' : 'original';
 
   return (
     <div className="page cookbooks-page">
@@ -382,6 +444,14 @@ export default function CookbooksPage() {
           <p className="community-shelf-note">
             Recipe collections published on cooks' own sites and on BBC Food. Filter the cookbooks by type of food, such as Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Follow a cookbook to catch new recipes, add one to your shelf, or open it to look at its recipes. Inside a cookbook, filter its recipes by type of food and press Refresh recipes to see a different set. Save any recipe you like to your kitchen.
           </p>
+          {healthSnapshot ? (
+            <p className={`published-health-line ${healthSnapshot.failed ? 'has-failures' : ''}`}>
+              {healthSnapshot.failed
+                ? `${healthSnapshot.failed} of ${healthSnapshot.total} cookbook sources had a problem at the last check.`
+                : `All ${healthSnapshot.total} cookbook sources answered at the last check.`}
+              {formatHealthTime(healthSnapshot.checkedAt) ? ` Sources checked ${formatHealthTime(healthSnapshot.checkedAt)}.` : ''}
+            </p>
+          ) : null}
         </div>
         {published.loading ? (
           <p className="side-empty community-shelf-note">
@@ -533,6 +603,17 @@ export default function CookbooksPage() {
                             </span>
                             <h3>{item.title}</h3>
                             <p>{item.description}</p>
+                            {item.health && item.health.ok === false ? (
+                              <div className="published-health-badge-wrap">
+                                <span className="published-health-badge">
+                                  <CircleAlert size={12} aria-hidden="true" />
+                                  Source is down
+                                </span>
+                                {item.health.error ? (
+                                  <span className="published-health-error">{item.health.error}</span>
+                                ) : null}
+                              </div>
+                            ) : null}
                             {item.tags?.length ? (
                               <span className="published-card-tags">
                                 {item.tags.slice(0, 3).map((tag) => (
@@ -680,7 +761,7 @@ export default function CookbooksPage() {
       <RecipePreviewModal
         open={Boolean(pubPreview)}
         onClose={() => {
-          if (!savingPreview) setPubPreview(null);
+          if (!savingPreview && !previewActionBusy) setPubPreview(null);
         }}
         accent={pubPreview?.item?.accent || '#c65f3c'}
         eyebrow={pubPreview ? `From ${pubPreview.item.cookbookTitle}` : ''}
@@ -696,6 +777,10 @@ export default function CookbooksPage() {
         onSave={savePublishedPreview}
         onRetry={retryPublishedPreview}
         onUsePaste={pubPreview?.item?.builtin ? undefined : handlePublishedPaste}
+        units={units}
+        onAddToPlan={addPreviewToPlan}
+        onAddToShopping={addPreviewToShopping}
+        actionBusy={previewActionBusy}
       />
 
       <CookbookModal open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleCreate} />

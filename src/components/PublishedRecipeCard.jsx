@@ -38,6 +38,11 @@ export default function PublishedRecipeCard({
         </span>
       </button>
       <div className="published-recipe-foot">
+        {recipe.costPerServing ? (
+          <span className="published-cost-badge" title="Rough supermarket estimate in US dollars">
+            About ${Number(recipe.costPerServing).toFixed(2)} a serving
+          </span>
+        ) : null}
         {isNew ? (
           <span className="find-new-pill">
             <Sparkles size={12} aria-hidden="true" />
