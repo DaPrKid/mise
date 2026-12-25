@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   BookMarked,
@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   Copy,
   Download,
+  Eye,
   LoaderCircle,
   Pencil,
   Plus,
@@ -18,6 +19,8 @@ import { CookbookCover } from '../components/CookbookCard.jsx';
 import RecipeCard from '../components/RecipeCard.jsx';
 import Modal from '../components/Modal.jsx';
 import CookbookModal from '../components/CookbookModal.jsx';
+import PublishedRecipeCard from '../components/PublishedRecipeCard.jsx';
+import RecipePreviewModal from '../components/RecipePreviewModal.jsx';
 import { api } from '../api.js';
 import { searchRecipes } from '../../shared/recipeSearch.js';
 import {
@@ -27,6 +30,17 @@ import {
   formatDuration,
   totalTime
 } from '../lib/format.js';
+
+function urlKey(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    return `${url.origin.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
 
 export default function CookbookDetailPage() {
   const { id } = useParams();
@@ -47,6 +61,45 @@ export default function CookbookDetailPage() {
   const [shareBusy, setShareBusy] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
   const [savingSharedId, setSavingSharedId] = useState('');
+  const [sharedPreview, setSharedPreview] = useState(null);
+  const [published, setPublished] = useState({ loading: false, error: '', cookbook: null });
+  const [pubPreview, setPubPreview] = useState(null);
+  const [savingPub, setSavingPub] = useState(false);
+  const publishedSourceId = cookbook?.publishedSource?.cookbookId || '';
+
+  useEffect(() => {
+    if (!publishedSourceId) {
+      setPublished({ loading: false, error: '', cookbook: null });
+      return undefined;
+    }
+    let active = true;
+    setPublished({ loading: true, error: '', cookbook: null });
+    api
+      .publishedCookbook(publishedSourceId)
+      .then((response) => {
+        if (active) setPublished({ loading: false, error: '', cookbook: response.cookbook });
+      })
+      .catch((error) => {
+        if (active) {
+          setPublished({
+            loading: false,
+            error: error.message || 'Could not load the published cookbook right now.',
+            cookbook: null
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [publishedSourceId]);
+
+  const savedByUrl = useMemo(() => {
+    const map = new Map();
+    for (const recipe of data.recipes) {
+      if (!recipe.readOnly && recipe.sourceUrl) map.set(urlKey(recipe.sourceUrl), recipe);
+    }
+    return map;
+  }, [data.recipes]);
 
   const recipes = useMemo(() => {
     if (!cookbook) return [];
@@ -116,10 +169,93 @@ export default function CookbookDetailPage() {
           ? `“${saved.title}” is already in your kitchen. This cookbook now links to your own copy.`
           : `“${saved.title}” was saved to your kitchen and linked to this cookbook.`
       );
+      setSharedPreview(null);
     } catch (error) {
       notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
     } finally {
       setSavingSharedId('');
+    }
+  };
+
+  const openPublishedPreview = async (item) => {
+    if (!publishedSourceId) return;
+    setPubPreview({ item, loading: true, error: '', recipe: null, notice: '', pastedText: '' });
+    try {
+      const response = await api.publishedRecipe(publishedSourceId, item.url);
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: response.recipe, notice: response.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? {
+              ...previous,
+              loading: false,
+              error: error.message || 'Could not read that recipe right now. Try again, or open the original page.'
+            }
+          : previous
+      );
+    }
+  };
+
+  const retryPublishedPreview = async () => {
+    if (!pubPreview?.item) return;
+    const { item } = pubPreview;
+    setPubPreview((previous) => ({ ...previous, loading: true, error: '' }));
+    try {
+      const response = await api.publishedRecipe(publishedSourceId, item.url);
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: response.recipe, notice: response.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, error: error.message || 'Could not read that recipe right now.' }
+          : previous
+      );
+    }
+  };
+
+  const handlePublishedPaste = async (text) => {
+    if (!pubPreview?.item) return;
+    const { item } = pubPreview;
+    const response = await api.importPaste(text, item.url);
+    setPubPreview((previous) =>
+      previous && previous.item.url === item.url
+        ? {
+            ...previous,
+            error: '',
+            recipe: { ...response.draft, title: item.title },
+            notice: response.notice || 'Recipe read from your pasted text. Check it before saving.',
+            pastedText: text
+          }
+        : previous
+    );
+  };
+
+  const savePublishedToCookbook = async () => {
+    if (!pubPreview?.item || savingPub) return;
+    setSavingPub(true);
+    try {
+      const { recipe: saved, existing } = await api.savePublishedRecipe(publishedSourceId, pubPreview.item.url, {
+        text: pubPreview.pastedText || '',
+        cookbookId: cookbook.id
+      });
+      await refresh();
+      notify(
+        existing
+          ? `“${saved.title}” is already in your kitchen. This cookbook now links to your own copy.`
+          : `“${saved.title}” was saved to your kitchen and added to this cookbook.`
+      );
+      setPubPreview(null);
+    } catch (error) {
+      notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
+    } finally {
+      setSavingPub(false);
     }
   };
 
@@ -228,7 +364,11 @@ export default function CookbookDetailPage() {
         </div>
         <div className="cookbook-hero-info">
           <p className="eyebrow">
-            {cookbook.copiedFrom ? `Cookbook from ${cookbook.copiedFrom.ownerName}` : 'Cookbook'}
+            {cookbook.copiedFrom
+              ? `Cookbook from ${cookbook.copiedFrom.ownerName}`
+              : cookbook.publishedSource
+                ? `Cookbook from ${cookbook.publishedSource.author} · ${cookbook.publishedSource.sourceName}`
+                : 'Cookbook'}
           </p>
           <h1>{cookbook.title}</h1>
           <p className="lede">{cookbook.description}</p>
@@ -274,19 +414,29 @@ export default function CookbookDetailPage() {
                 action={
                   <div className="cookbook-card-actions">
                     {recipe.readOnly ? (
-                      <button
-                        type="button"
-                        className="btn btn-primary btn-sm"
-                        onClick={() => handleSaveShared(recipe)}
-                        disabled={savingSharedId === recipe.id}
-                      >
-                        {savingSharedId === recipe.id ? (
-                          <LoaderCircle size={14} className="spin" aria-hidden="true" />
-                        ) : (
-                          <Download size={14} aria-hidden="true" />
-                        )}
-                        {savingSharedId === recipe.id ? 'Saving…' : 'Save to my kitchen'}
-                      </button>
+                      <>
+                        <button
+                          type="button"
+                          className="text-action"
+                          onClick={() => setSharedPreview(recipe)}
+                        >
+                          <Eye size={14} aria-hidden="true" />
+                          Look first
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => handleSaveShared(recipe)}
+                          disabled={savingSharedId === recipe.id}
+                        >
+                          {savingSharedId === recipe.id ? (
+                            <LoaderCircle size={14} className="spin" aria-hidden="true" />
+                          ) : (
+                            <Download size={14} aria-hidden="true" />
+                          )}
+                          {savingSharedId === recipe.id ? 'Saving…' : 'Save to my kitchen'}
+                        </button>
+                      </>
                     ) : null}
                     <button
                       type="button"
@@ -303,7 +453,7 @@ export default function CookbookDetailPage() {
             ))}
           </div>
         </>
-      ) : (
+      ) : cookbook.publishedSource ? null : (
         <div className="empty-state">
           <span className="empty-icon">
             <BookMarked size={30} />
@@ -320,6 +470,45 @@ export default function CookbookDetailPage() {
           </div>
         </div>
       )}
+
+      {cookbook.publishedSource ? (
+        <section
+          className="published-copy-section"
+          aria-label={`Recipes from ${cookbook.publishedSource.sourceName}`}
+        >
+          <div className="results-bar published-bar">
+            <p>
+              <strong>{published.cookbook?.recipes?.length || 0}</strong> recipes from{' '}
+              <Link to={`/cookbooks/published/${cookbook.publishedSource.cookbookId}`} className="text-link">
+                {cookbook.publishedSource.title}
+              </Link>
+              . Save any recipe you like and it will join this cookbook.
+            </p>
+          </div>
+          {published.loading ? (
+            <p className="side-empty community-shelf-note">
+              <LoaderCircle size={16} className="spin" aria-hidden="true" /> Loading recipes from{' '}
+              {cookbook.publishedSource.sourceName}…
+            </p>
+          ) : published.error ? (
+            <p className="mini-empty">{published.error}</p>
+          ) : (published.cookbook?.recipes || []).length === 0 ? (
+            <p className="mini-empty">No recipes from this cookbook could be loaded right now. Try again later.</p>
+          ) : (
+            <div className="published-recipe-grid">
+              {published.cookbook.recipes.map((item) => (
+                <PublishedRecipeCard
+                  key={item.url}
+                  recipe={item}
+                  saved={Boolean(savedByUrl.get(urlKey(item.url)))}
+                  originalUrl={item.url}
+                  onOpen={openPublishedPreview}
+                />
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       <Modal open={addOpen} onClose={() => !savingAdd && setAddOpen(false)} className="pick-modal widen" label="Add recipes to cookbook">
         <div className="modal-head">
@@ -464,6 +653,46 @@ export default function CookbookDetailPage() {
           <div className="share-loading">Preparing your link…</div>
         )}
       </Modal>
+
+      <RecipePreviewModal
+        open={Boolean(sharedPreview)}
+        onClose={() => {
+          if (savingSharedId !== sharedPreview?.id) setSharedPreview(null);
+        }}
+        accent={cookbook.accent || '#c65f3c'}
+        eyebrow={sharedPreview?.sharedBy ? `Shared by ${sharedPreview.sharedBy}` : 'Shared recipe'}
+        title={sharedPreview?.title || ''}
+        recipe={sharedPreview}
+        notice="You can read this recipe as it is. Save it to your kitchen to keep your own copy, add notes and plan it."
+        originalUrl={sharedPreview?.sourceUrl || ''}
+        saving={savingSharedId === sharedPreview?.id}
+        onSave={sharedPreview ? () => handleSaveShared(sharedPreview) : undefined}
+      />
+
+      <RecipePreviewModal
+        open={Boolean(pubPreview)}
+        onClose={() => {
+          if (!savingPub) setPubPreview(null);
+        }}
+        accent={cookbook.publishedSource?.accent || cookbook.accent || '#c65f3c'}
+        eyebrow={
+          cookbook.publishedSource ? `From ${cookbook.publishedSource.sourceName}` : 'Published recipe'
+        }
+        title={pubPreview?.item?.title || ''}
+        loading={Boolean(pubPreview?.loading)}
+        loadingText={pubPreview ? `Reading ${pubPreview.item.title}…` : 'Reading the recipe…'}
+        error={pubPreview?.error || ''}
+        recipe={pubPreview?.recipe || null}
+        notice={pubPreview?.notice || ''}
+        originalUrl={pubPreview?.item?.url || ''}
+        savedRecipe={
+          pubPreview ? savedByUrl.get(urlKey(pubPreview.item.url)) || null : null
+        }
+        saving={savingPub}
+        onSave={savePublishedToCookbook}
+        onRetry={retryPublishedPreview}
+        onUsePaste={handlePublishedPaste}
+      />
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   uploadsDir,
   normalizeKitchen,
   normalizeFavoriteSite,
+  normalizeFavoriteCookbook,
   normalizeSettings,
   initialKitchen
 } from './store.js';
@@ -32,7 +33,11 @@ import {
   listPublishedCookbooks,
   getPublishedCookbook,
   getPublishedRecipe,
+  summarizeFollows,
+  searchPublishedCookbooks,
+  checkPublishedHealth,
   publishedUrlKey,
+  PUBLISHED_TAGS,
   PublishedError
 } from './publishedCookbooks.js';
 import { transcribeSamples } from './transcribe.js';
@@ -572,6 +577,7 @@ function stateFor(req) {
     planShares: kitchen.planShares || [],
     // Seen page lists stay on the server; the browser only needs the site name and visit dates.
     favoriteSites: (kitchen.favoriteSites || []).map(({ site, addedAt, lastVisitAt }) => ({ site, addedAt, lastVisitAt })),
+    favoriteCookbooks: (kitchen.favoriteCookbooks || []).map(({ id, addedAt, lastVisitAt }) => ({ id, addedAt, lastVisitAt })),
     settings: kitchen.settings
   };
 }
@@ -880,6 +886,8 @@ app.put('/api/cookbooks/:id', (req, res) => {
     existing,
     new Set(visibleRecipesMap(getDb(), req.user.id, kitchen).keys())
   );
+  if (existing.copiedFrom) updated.copiedFrom = existing.copiedFrom;
+  if (existing.publishedSource) updated.publishedSource = existing.publishedSource;
   kitchen.cookbooks[kitchen.cookbooks.findIndex((c) => c.id === existing.id)] = updated;
   saveStore();
   res.json({ cookbook: updated });
@@ -1023,12 +1031,178 @@ app.post('/api/recipes/:id/save', (req, res) => {
 /* ---------------------------- Published cookbooks ------------------------- */
 
 app.get('/api/published/cookbooks', (req, res) => {
-  res.json({ cookbooks: listPublishedCookbooks() });
+  const followed = new Set((req.kitchen.favoriteCookbooks || []).map((item) => item.id));
+  res.json({
+    cookbooks: listPublishedCookbooks().map((item) => ({ ...item, followed: followed.has(item.id) })),
+    tags: PUBLISHED_TAGS
+  });
 });
 
-app.get('/api/published/cookbooks/:id', asyncRoute(async (req, res) => {
-  res.json({ cookbook: await getPublishedCookbook(req.params.id) });
-}));
+app.get(
+  '/api/published/follows',
+  asyncRoute(async (req, res) => {
+    res.json({ follows: await summarizeFollows(req.kitchen.favoriteCookbooks || []) });
+  })
+);
+
+app.get(
+  '/api/published/cookbooks/:id',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const cookbook = await getPublishedCookbook(req.params.id);
+    const favorite = (kitchen.favoriteCookbooks || []).find((item) => item.id === cookbook.id) || null;
+    const seen = favorite ? new Set((favorite.knownUrls || []).map(publishedUrlKey)) : null;
+    const recipes = cookbook.recipes.map((recipe) => ({
+      ...recipe,
+      isNew: Boolean(seen && seen.size && !seen.has(publishedUrlKey(recipe.url)))
+    }));
+    const ownCopy = kitchen.cookbooks.find((item) => item.publishedSource?.cookbookId === cookbook.id) || null;
+    res.json({
+      cookbook: {
+        ...cookbook,
+        recipes,
+        followed: Boolean(favorite),
+        newCount: recipes.filter((recipe) => recipe.isNew).length,
+        lastVisitAt: favorite?.lastVisitAt || null,
+        ownCookbookId: ownCopy?.id || null
+      }
+    });
+  })
+);
+
+app.post(
+  '/api/published/cookbooks/:id/follow',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const meta = listPublishedCookbooks().find((item) => item.id === String(req.params.id || '').trim());
+    if (!meta) throw new PublishedError('Cookbook not found.', 404);
+    kitchen.favoriteCookbooks = Array.isArray(kitchen.favoriteCookbooks) ? kitchen.favoriteCookbooks : [];
+    let knownUrls = [];
+    try {
+      const cookbook = await getPublishedCookbook(meta.id);
+      knownUrls = cookbook.recipes.map((recipe) => recipe.url).slice(0, 400);
+    } catch {
+      knownUrls = [];
+    }
+    if (!kitchen.favoriteCookbooks.some((item) => item.id === meta.id)) {
+      if (kitchen.favoriteCookbooks.length >= 60) throw new ApiError(400, 'You can follow up to 60 cookbooks.');
+      const now = new Date().toISOString();
+      const entry = normalizeFavoriteCookbook({ id: meta.id, addedAt: now, lastVisitAt: now, knownUrls });
+      if (!entry) throw new ApiError(400, 'That cookbook cannot be followed.');
+      kitchen.favoriteCookbooks.push(entry);
+      saveStore();
+    }
+    res.status(201).json({ follows: await summarizeFollows(kitchen.favoriteCookbooks) });
+  })
+);
+
+app.delete(
+  '/api/published/cookbooks/:id/follow',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const id = String(req.params.id || '').trim();
+    kitchen.favoriteCookbooks = (kitchen.favoriteCookbooks || []).filter((item) => item.id !== id);
+    saveStore();
+    res.json({ follows: await summarizeFollows(kitchen.favoriteCookbooks) });
+  })
+);
+
+app.post(
+  '/api/published/cookbooks/:id/seen',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const entry = (kitchen.favoriteCookbooks || []).find((item) => item.id === String(req.params.id || '').trim());
+    if (!entry) throw new ApiError(404, 'Follow this cookbook first, then mark it as seen.');
+    let knownUrls = entry.knownUrls || [];
+    try {
+      const cookbook = await getPublishedCookbook(entry.id);
+      knownUrls = cookbook.recipes.map((recipe) => recipe.url).slice(0, 400);
+    } catch {
+      // Keep the old list when the source cannot be read right now.
+    }
+    entry.lastVisitAt = new Date().toISOString();
+    entry.knownUrls = knownUrls;
+    saveStore();
+    res.json({ follows: await summarizeFollows(kitchen.favoriteCookbooks) });
+  })
+);
+
+// Adds a copy of a published cookbook to your shelf. Recipes you already saved appear in it, and you can save more from inside it.
+app.post(
+  '/api/published/cookbooks/:id/add',
+  asyncRoute(async (req, res) => {
+    const kitchen = req.kitchen;
+    const meta = listPublishedCookbooks().find((item) => item.id === String(req.params.id || '').trim());
+    if (!meta) throw new PublishedError('Cookbook not found.', 404);
+    const existing = kitchen.cookbooks.find((item) => item.publishedSource?.cookbookId === meta.id);
+    if (existing) return res.json({ cookbook: existing, existing: true });
+    let recipes = [];
+    try {
+      recipes = (await getPublishedCookbook(meta.id)).recipes;
+    } catch {
+      recipes = [];
+    }
+    const keys = new Set(recipes.map((recipe) => publishedUrlKey(recipe.url)));
+    const savedIds = kitchen.recipes
+      .filter((recipe) => recipe.sourceUrl && keys.has(publishedUrlKey(recipe.sourceUrl)))
+      .map((recipe) => recipe.id);
+    const cookbook = sanitizeCookbookPayload(
+      {
+        title: meta.title,
+        description: meta.description,
+        accent: meta.accent,
+        recipeIds: savedIds
+      },
+      null,
+      new Set(kitchen.recipes.map((recipe) => recipe.id))
+    );
+    cookbook.publishedSource = {
+      cookbookId: meta.id,
+      title: meta.title,
+      author: meta.author,
+      sourceName: meta.sourceName,
+      sourceUrl: meta.sourceUrl,
+      accent: meta.accent,
+      tags: meta.tags || [],
+      addedAt: new Date().toISOString()
+    };
+    kitchen.cookbooks.unshift(cookbook);
+    saveStore();
+    res.status(201).json({ cookbook, existing: false });
+  })
+);
+
+app.get(
+  '/api/published/search',
+  asyncRoute(async (req, res) => {
+    const q = cleanString(req.query.q, 120);
+    const tag = cleanString(req.query.tag, 60);
+    const hideSaved = req.query.hideSaved === '1' || req.query.hideSaved === 'true';
+    const savedKeys = new Set(
+      req.kitchen.recipes.map((recipe) => publishedUrlKey(recipe.sourceUrl)).filter(Boolean)
+    );
+    const found = await searchPublishedCookbooks({ q, tag, hideSaved, savedKeys });
+    const results = found.results;
+    res.json({
+      query: q,
+      tag,
+      results,
+      total: found.total,
+      shown: results.length,
+      scanned: found.scanned,
+      totalCookbooks: found.totalCookbooks,
+      failed: found.failed
+    });
+  })
+);
+
+app.post(
+  '/api/published/health',
+  requireAdmin,
+  asyncRoute(async (req, res) => {
+    res.json(await checkPublishedHealth());
+  })
+);
 
 app.post('/api/published/cookbooks/:id/recipe', asyncRoute(async (req, res) => {
   const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
@@ -1036,19 +1210,53 @@ app.post('/api/published/cookbooks/:id/recipe', asyncRoute(async (req, res) => {
 }));
 
 // Saves a published web recipe as your own copy. The copy can be edited, planned and cooked like any recipe.
+// A pasted recipe text can stand in when the source page blocks automatic reading.
 app.post('/api/published/cookbooks/:id/save', asyncRoute(async (req, res) => {
   const kitchen = req.kitchen;
   const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
-  const found = await getPublishedRecipe(req.params.id, req.body?.url, { reader });
-  const targetKey = publishedUrlKey(found.url);
+  const cookbookMeta = listPublishedCookbooks().find((item) => item.id === String(req.params.id || '').trim());
+  if (!cookbookMeta) throw new PublishedError('Cookbook not found.', 404);
+  const requestedUrl = cleanString(req.body?.url, 2000);
+  const pastedText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  let listedUrl = requestedUrl;
+  let draft;
+  if (pastedText) {
+    const list = await getPublishedCookbook(cookbookMeta.id);
+    const targetKey = publishedUrlKey(requestedUrl);
+    const listed = list.recipes.find((recipe) => publishedUrlKey(recipe.url) === targetKey);
+    if (!listed) throw new PublishedError('Choose a recipe from this cookbook.', 400);
+    listedUrl = listed.url;
+    const parsed = importFromPaste(pastedText, listed.url);
+    draft = { ...parsed.draft, title: listed.title || cleanString(parsed.draft.title, 160) };
+    if (!Array.isArray(draft.ingredients) || !draft.ingredients.length || !Array.isArray(draft.steps) || !draft.steps.length) {
+      throw new ApiError(422, 'We could not find ingredients and steps in that text. Add headings like “Ingredients” and “Instructions”, then try again.');
+    }
+  } else {
+    const found = await getPublishedRecipe(cookbookMeta.id, requestedUrl, { reader });
+    listedUrl = found.url;
+    draft = found.recipe || {};
+    if (!Array.isArray(draft.ingredients) || !draft.ingredients.length || !Array.isArray(draft.steps) || !draft.steps.length) {
+      throw new ApiError(422, 'We could not read the full recipe from that page. Open the original page and paste the recipe text into the preview box.');
+    }
+  }
+  const targetKey = publishedUrlKey(listedUrl);
+  const attachToCookbook = (recipeId) => {
+    const cookbookId = cleanString(req.body?.cookbookId, 90);
+    if (!cookbookId) return;
+    const cookbook = kitchen.cookbooks.find((item) => item.id === cookbookId);
+    if (!cookbook) return;
+    if (!cookbook.recipeIds.includes(recipeId)) cookbook.recipeIds.push(recipeId);
+    cookbook.updatedAt = new Date().toISOString();
+  };
   const existing = kitchen.recipes.find((recipe) => publishedUrlKey(recipe.sourceUrl) === targetKey);
-  if (existing) return res.json({ recipe: existing, existing: true });
-  const draft = found.recipe || {};
-  if (!Array.isArray(draft.ingredients) || !draft.ingredients.length || !Array.isArray(draft.steps) || !draft.steps.length) {
-    throw new ApiError(422, 'We could not read the full recipe from that page. Open the original page and use the bookmarklet or paste the text.');
+  if (existing) {
+    attachToCookbook(existing.id);
+    saveStore();
+    return res.json({ recipe: existing, existing: true });
   }
   const recipe = sanitizeRecipePayload({ ...draft, private: false });
   kitchen.recipes.unshift(recipe);
+  attachToCookbook(recipe.id);
   saveStore();
   res.status(201).json({ recipe, existing: false });
 }));
@@ -1669,7 +1877,7 @@ function buildBackup(kitchen) {
   }
   return {
     app: 'mise',
-    version: 4,
+    version: 5,
     exportedAt: new Date().toISOString(),
     kitchen: {
       recipes: kitchen.recipes,
@@ -1679,6 +1887,7 @@ function buildBackup(kitchen) {
       pantry: kitchen.pantry,
       planShares: kitchen.planShares || [],
       favoriteSites: (kitchen.favoriteSites || []).map(({ site, addedAt, lastVisitAt }) => ({ site, addedAt, lastVisitAt })),
+      favoriteCookbooks: (kitchen.favoriteCookbooks || []).map(({ id, addedAt, lastVisitAt }) => ({ id, addedAt, lastVisitAt })),
       settings: kitchen.settings
     },
     attachments
@@ -1764,6 +1973,35 @@ function restoreKitchen(rawBackup, db, currentUserId) {
           : null;
       if (cookbookToken) usedTokens.add(cookbookToken);
       cookbook.shareToken = cookbookToken;
+      if (raw.copiedFrom && typeof raw.copiedFrom === 'object' && typeof raw.copiedFrom.cookbookId === 'string') {
+        const ownerName = cleanString(raw.copiedFrom.ownerName, 80);
+        const cookbookId = cleanString(raw.copiedFrom.cookbookId, 80);
+        if (ownerName && cookbookId) {
+          cookbook.copiedFrom = {
+            ownerName,
+            cookbookId,
+            addedAt: isIsoDateString(raw.copiedFrom.addedAt) ? raw.copiedFrom.addedAt : new Date().toISOString()
+          };
+        }
+      }
+      if (raw.publishedSource && typeof raw.publishedSource === 'object') {
+        const sourceId = cleanString(raw.publishedSource.cookbookId, 80);
+        const sourceMeta = listPublishedCookbooks().find((item) => item.id === sourceId);
+        if (sourceMeta) {
+          cookbook.publishedSource = {
+            cookbookId: sourceMeta.id,
+            title: sourceMeta.title,
+            author: sourceMeta.author,
+            sourceName: sourceMeta.sourceName,
+            sourceUrl: sourceMeta.sourceUrl,
+            accent: sourceMeta.accent,
+            tags: sourceMeta.tags || [],
+            addedAt: isIsoDateString(raw.publishedSource.addedAt)
+              ? raw.publishedSource.addedAt
+              : new Date().toISOString()
+          };
+        }
+      }
       cookbooks.push(cookbook);
     } catch {
       // Ignore a cookbook without a title.
@@ -1878,6 +2116,12 @@ function restoreKitchen(rawBackup, db, currentUserId) {
     if (entry && !favoriteSites.some((item) => item.site === entry.site)) favoriteSites.push(entry);
   }
 
+  const favoriteCookbooks = [];
+  for (const raw of (Array.isArray(source.favoriteCookbooks) ? source.favoriteCookbooks : []).slice(0, 60)) {
+    const entry = normalizeFavoriteCookbook(raw);
+    if (entry && !favoriteCookbooks.some((item) => item.id === entry.id)) favoriteCookbooks.push(entry);
+  }
+
   return {
     recipes,
     cookbooks,
@@ -1886,6 +2130,7 @@ function restoreKitchen(rawBackup, db, currentUserId) {
     pantry,
     planShares,
     favoriteSites,
+    favoriteCookbooks,
     settings: normalizeSettings(source.settings)
   };
 }

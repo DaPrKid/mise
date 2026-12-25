@@ -8,7 +8,8 @@
     "build": "vite build",
     "build:firefox": "node extension/build-firefox.mjs",
     "start": "node server/index.js",
-    "check:catalog": "node server/validate-catalog.js"
+    "check:catalog": "node server/validate-catalog.js",
+    "check:cookbooks": "node server/check-published.js"
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",

@@ -134,8 +134,29 @@ export const api = {
   publishedCookbook: (id) => request(`/api/published/cookbooks/${encodeURIComponent(id)}`),
   publishedRecipe: (id, url) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),
-  savePublishedRecipe: (id, url) =>
-    request(`/api/published/cookbooks/${encodeURIComponent(id)}/save`, { method: 'POST', body: { url } }),
+  savePublishedRecipe: (id, url, options = {}) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/save`, {
+      method: 'POST',
+      body: { url, text: options.text || '', cookbookId: options.cookbookId || '' }
+    }),
+  publishedFollows: () => request('/api/published/follows'),
+  followPublishedCookbook: (id) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/follow`, { method: 'POST', body: {} }),
+  unfollowPublishedCookbook: (id) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/follow`, { method: 'DELETE' }),
+  markPublishedSeen: (id) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/seen`, { method: 'POST', body: {} }),
+  addPublishedCookbook: (id) =>
+    request(`/api/published/cookbooks/${encodeURIComponent(id)}/add`, { method: 'POST', body: {} }),
+  searchPublished: ({ q = '', tag = '', hideSaved = false } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (tag) params.set('tag', tag);
+    if (hideSaved) params.set('hideSaved', '1');
+    const query = params.toString();
+    return request(`/api/published/search${query ? `?${query}` : ''}`);
+  },
+  publishedHealth: () => request('/api/published/health', { method: 'POST', body: {} }),
 
   discover: (options = {}, legacyCategory = '') => {
     const opts = typeof options === 'string' ? { q: options, category: legacyCategory } : options || {};

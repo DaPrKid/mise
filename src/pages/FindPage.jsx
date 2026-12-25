@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   Clock,
   Download,
+  Eye,
   Globe,
   Info,
   LoaderCircle,
@@ -18,6 +19,7 @@ import {
   X
 } from 'lucide-react';
 import RecipeEditor from '../components/RecipeEditor.jsx';
+import RecipePreviewModal from '../components/RecipePreviewModal.jsx';
 import { api } from '../api.js';
 import { findDuplicateRecipe } from '../lib/duplicates.js';
 import {
@@ -183,6 +185,8 @@ export default function FindPage() {
   const [imported, setImported] = useState(null);
   const [importingUrl, setImportingUrl] = useState('');
   const [importError, setImportError] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [previewSaving, setPreviewSaving] = useState(false);
   const [siteBusy, setSiteBusy] = useState(false);
   const [seenBusy, setSeenBusy] = useState(false);
 
@@ -199,6 +203,7 @@ export default function FindPage() {
   useEffect(() => {
     setImported(null);
     setImportError(null);
+    setPreview(null);
     setMoreLoading(false);
     setMoreError('');
     if (!queryString) {
@@ -411,6 +416,81 @@ export default function FindPage() {
       });
     } finally {
       setImportingUrl('');
+    }
+  };
+
+  const openPreview = async (item) => {
+    setPreview({ item, loading: true, error: '', recipe: null, notice: '', pastedText: '' });
+    try {
+      const result = await api.importUrl(item.url);
+      setPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: result.draft, notice: result.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? {
+              ...previous,
+              loading: false,
+              error: error.message || 'We could not read that recipe. Open the page or paste its text instead.'
+            }
+          : previous
+      );
+    }
+  };
+
+  const retryPreview = async () => {
+    if (!preview?.item) return;
+    const { item } = preview;
+    setPreview((previous) => ({ ...previous, loading: true, error: '' }));
+    try {
+      const result = await api.importUrl(item.url);
+      setPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: result.draft, notice: result.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, error: error.message || 'We could not read that recipe.' }
+          : previous
+      );
+    }
+  };
+
+  const handlePreviewPaste = async (text) => {
+    if (!preview?.item) return;
+    const { item } = preview;
+    const response = await api.importPaste(text, item.url);
+    setPreview((previous) =>
+      previous && previous.item.url === item.url
+        ? {
+            ...previous,
+            error: '',
+            recipe: response.draft,
+            notice: response.notice || 'Recipe read from your pasted text. Check it before saving.',
+            pastedText: text
+          }
+        : previous
+    );
+  };
+
+  const savePreview = async () => {
+    if (!preview?.recipe || previewSaving) return;
+    setPreviewSaving(true);
+    try {
+      const { recipe } = await api.createRecipe(preview.recipe);
+      await refresh();
+      notify('Recipe saved to your kitchen.');
+      setPreview(null);
+      navigate(`/recipes/${recipe.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
+    } finally {
+      setPreviewSaving(false);
     }
   };
 
@@ -965,6 +1045,16 @@ export default function FindPage() {
                           {item.savedRecipeId ? (
                             <Link className="btn btn-soft btn-sm" to={`/recipes/${item.savedRecipeId}`}>Open saved recipe</Link>
                           ) : (
+                            <>
+                            <button
+                              type="button"
+                              className="btn btn-soft btn-sm"
+                              onClick={() => openPreview(item)}
+                              disabled={Boolean(importingUrl)}
+                            >
+                              <Eye size={15} aria-hidden="true" />
+                              Look first
+                            </button>
                             <button
                               type="button"
                               className="btn btn-primary btn-sm"
@@ -983,6 +1073,7 @@ export default function FindPage() {
                                 </>
                               )}
                             </button>
+                            </>
                           )}
                           <a
                             className="btn btn-soft btn-sm"
@@ -1033,6 +1124,26 @@ export default function FindPage() {
           ) : null}
         </section>
       )}
+
+      <RecipePreviewModal
+        open={Boolean(preview)}
+        onClose={() => {
+          if (!previewSaving) setPreview(null);
+        }}
+        accent="#3f6b55"
+        eyebrow={preview ? `From ${preview.item.domain}` : 'Web recipe'}
+        title={preview?.item?.title || ''}
+        loading={Boolean(preview?.loading)}
+        loadingText={preview ? `Reading ${preview.item.title}…` : 'Reading the recipe…'}
+        error={preview?.error || ''}
+        recipe={preview?.recipe || null}
+        notice={preview?.notice || ''}
+        originalUrl={preview?.item?.url || ''}
+        saving={previewSaving}
+        onSave={savePreview}
+        onRetry={retryPreview}
+        onUsePaste={handlePreviewPaste}
+      />
     </div>
   );
 }

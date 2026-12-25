@@ -1,11 +1,14 @@
 // Cookbooks from famous cooks and bakers, published on the web.
 // Each cookbook is a recipe collection read from the cook's own site or BBC Food.
 // We only keep the recipe list and links. Full recipes are read from the source page when opened or saved.
+import fs from 'node:fs';
+import path from 'node:path';
 import * as cheerio from 'cheerio';
 import { safeFetch } from './safeUrl.js';
 import { siteSitemap } from './websearch.js';
 import { importFromUrl } from './importer.js';
 import { decodeHtml } from './parsers.js';
+import { dataDir } from './store.js';
 
 export class PublishedError extends Error {
   constructor(message, status = 502) {
@@ -23,6 +26,134 @@ const BROWSER_HEADERS = {
 
 const LIST_TTL_MS = 6 * 60 * 60 * 1000;
 const PREVIEW_TTL_MS = 2 * 60 * 60 * 1000;
+
+// Food and cuisine labels that people can use to filter cookbooks and search across them.
+export const PUBLISHED_TAGS = [
+  'Baking & desserts',
+  'Bread',
+  'Mexican',
+  'Chinese',
+  'Korean',
+  'Thai',
+  'Indian',
+  'Greek',
+  'Mediterranean',
+  'Italian',
+  'French',
+  'British',
+  'American',
+  'Southern',
+  'BBQ',
+  'Latin American',
+  'African',
+  'Vegetarian',
+  'Seafood',
+  'Budget & meal prep',
+  'Dinner'
+];
+
+const COOKBOOK_TAGS = {
+  'mary-berry': ['British', 'Baking & desserts'],
+  'paul-hollywood': ['British', 'Baking & desserts', 'Bread'],
+  'ina-garten': ['American', 'Dinner'],
+  'sallys-baking-addiction': ['Baking & desserts'],
+  'nigella-lawson': ['British', 'Dinner'],
+  'delia-smith': ['British'],
+  'yotam-ottolenghi': ['Mediterranean', 'Vegetarian'],
+  'king-arthur-baking': ['Baking & desserts', 'Bread'],
+  'rick-stein': ['British', 'Seafood'],
+  'james-martin': ['British'],
+  'tom-kerridge': ['British', 'Dinner'],
+  'raymond-blanc': ['French'],
+  'hairy-bikers': ['British', 'Dinner'],
+  'madhur-jaffrey': ['Indian'],
+  'recipetin-eats': ['Dinner'],
+  'woks-of-life': ['Chinese'],
+  'isabel-eats': ['Mexican'],
+  'my-greek-dish': ['Greek', 'Mediterranean'],
+  'ministry-of-curry': ['Indian'],
+  'italian-food-forever': ['Italian'],
+  'hot-thai-kitchen': ['Thai'],
+  'david-lebovitz': ['French', 'Baking & desserts'],
+  'preppy-kitchen': ['Baking & desserts'],
+  'my-korean-kitchen': ['Korean'],
+  'budget-bytes': ['Budget & meal prep', 'American'],
+  'mediterranean-dish': ['Mediterranean'],
+  'hey-grill-hey': ['BBQ', 'American'],
+  'sugar-spun-run': ['Baking & desserts'],
+  'perfect-loaf': ['Bread', 'Baking & desserts'],
+  'love-and-lemons': ['Vegetarian'],
+  'minimalist-baker': ['Vegetarian', 'Baking & desserts'],
+  'smitten-kitchen': ['American', 'Dinner'],
+  'korean-bapsang': ['Korean'],
+  'spice-up-the-curry': ['Indian', 'Vegetarian'],
+  'pina-en-la-cocina': ['Mexican'],
+  'mexican-please': ['Mexican'],
+  'cook-with-manali': ['Indian', 'Vegetarian'],
+  'i-heart-recipes': ['American', 'Southern'],
+  'sweet-peas-and-saffron': ['Budget & meal prep'],
+  'african-bites': ['African', 'Southern'],
+  'olivias-cuisine': ['Latin American']
+};
+
+// Last good lists and remembered recipe photos stay in the data folder, so cookbooks keep working after a restart or a source outage.
+const DISK_CACHE_FILE = path.join(dataDir, 'published-cache.json');
+let diskCache = null;
+
+function readDiskCache() {
+  if (diskCache) return diskCache;
+  const loaded = { lists: {}, images: {} };
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DISK_CACHE_FILE, 'utf8'));
+    if (parsed && typeof parsed === 'object') {
+      loaded.lists = parsed.lists && typeof parsed.lists === 'object' ? parsed.lists : {};
+      loaded.images = parsed.images && typeof parsed.images === 'object' ? parsed.images : {};
+    }
+  } catch {
+    // First run, or the file cannot be read. Start fresh.
+  }
+  diskCache = loaded;
+  return diskCache;
+}
+
+function writeDiskCache() {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    const tmp = `${DISK_CACHE_FILE}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(diskCache || { lists: {}, images: {} }), 'utf8');
+    fs.renameSync(tmp, DISK_CACHE_FILE);
+  } catch {
+    // A cache that cannot be saved does not stop the cookbook from working.
+  }
+}
+
+function rememberedImage(cookbookId, url) {
+  const byUrl = readDiskCache().images[cookbookId];
+  return (byUrl && byUrl[publishedUrlKey(url)]) || '';
+}
+
+function rememberImage(cookbookId, url, image) {
+  const value = String(image || '');
+  if (!cookbookId || !/^(\/uploads\/|https?:\/\/)/i.test(value)) return;
+  const key = publishedUrlKey(url);
+  if (!key) return;
+  const cache = readDiskCache();
+  const byUrl = { ...(cache.images[cookbookId] || {}) };
+  if (byUrl[key] === value) return;
+  byUrl[key] = value;
+  const keys = Object.keys(byUrl);
+  if (keys.length > 120) delete byUrl[keys[0]];
+  cache.images = { ...cache.images, [cookbookId]: byUrl };
+  writeDiskCache();
+}
+
+function withRememberedImages(cookbookId, recipes) {
+  return recipes.map((recipe) => {
+    if (recipe.image) return recipe;
+    const image = rememberedImage(cookbookId, recipe.url);
+    return image ? { ...recipe, image } : recipe;
+  });
+}
 
 const bbcChef = (id, title, author, description, slug, accent) => ({
   id,
@@ -480,6 +611,7 @@ const IN_SHORT_FORMS = new Set([
 ]);
 
 const listCache = new Map();
+const listInfo = new Map();
 const listInflight = new Map();
 const previewCache = new Map();
 const previewInflight = new Map();
@@ -492,7 +624,8 @@ function publicMeta(item) {
     description: item.description,
     sourceName: item.sourceName,
     sourceUrl: item.sourceUrl,
-    accent: item.accent
+    accent: item.accent,
+    tags: COOKBOOK_TAGS[item.id] || []
   };
 }
 
@@ -512,11 +645,29 @@ function cleanText(value) {
 }
 
 function cleanImageUrl(value) {
-  const raw = String(value || '').trim();
+  const raw = decodeHtml(String(value || '')).trim();
   // Some sites put a full "address 512w, address 1024w" image list in one field. Keep the first address only.
   const match = raw.match(/https?:\/\/\S+/i);
   if (!match) return '';
   return match[0].replace(/&amp;/g, '&');
+}
+
+// Reads the first real photo link from a post's HTML.
+function imageFromHtml(html) {
+  const text = String(html || '');
+  for (const match of text.matchAll(/<img\b[^>]*>/gi)) {
+    const tag = match[0];
+    const attrs = tag.match(/\b(?:data-src|data-lazy-src|src)=["']([^"']+)["']/i);
+    const candidate = attrs ? attrs[1] : '';
+    const cleaned = cleanImageUrl(candidate);
+    if (cleaned) return cleaned;
+    const srcset = tag.match(/\bsrcset=["']([^"']+)["']/i);
+    if (srcset) {
+      const first = cleanImageUrl(srcset[1]);
+      if (first) return first;
+    }
+  }
+  return '';
 }
 
 export function publishedUrlKey(value) {
@@ -710,7 +861,7 @@ function isListPost(title) {
 async function wpPostList(cookbook, useFilter, limit) {
   const params = new URLSearchParams({
     per_page: '50',
-    _fields: 'link,title,excerpt,yoast_head_json,categories,_embedded',
+    _fields: 'link,title,excerpt,content,yoast_head_json,categories,_embedded',
     _embed: 'wp:featuredmedia'
   });
   if (useFilter && cookbook.categories) params.set('categories', cookbook.categories);
@@ -748,7 +899,7 @@ async function wpPostList(cookbook, useFilter, limit) {
     items.push({
       title: title.slice(0, 160),
       url: `${url.origin}${url.pathname.replace(/\/+$/, '')}`,
-      image: cleanImageUrl(image),
+      image: cleanImageUrl(image) || imageFromHtml(post?.content?.rendered),
       category: '',
       description: description.slice(0, 240)
     });
@@ -846,18 +997,61 @@ async function loadRecipes(cookbook) {
   return recipes;
 }
 
+async function rememberImageInList(cookbookId, url, image) {
+  const key = publishedUrlKey(url);
+  const apply = (recipes) =>
+    Array.isArray(recipes)
+      ? recipes.map((recipe) => (publishedUrlKey(recipe.url) === key ? { ...recipe, image } : recipe))
+      : recipes;
+  const cached = listCache.get(cookbookId);
+  if (cached?.recipes) cached.recipes = apply(cached.recipes);
+  const cache = readDiskCache();
+  const saved = cache.lists[cookbookId];
+  if (saved?.recipes) {
+    cache.lists = { ...cache.lists, [cookbookId]: { ...saved, recipes: apply(saved.recipes) } };
+    writeDiskCache();
+  }
+  rememberImage(cookbookId, url, image);
+}
+
 async function recipesFor(cookbook) {
   const cached = listCache.get(cookbook.id);
-  if (cached && Date.now() - cached.time < LIST_TTL_MS) return cached.recipes;
-  if (listInflight.has(cookbook.id)) return listInflight.get(cookbook.id);
-  const promise = loadRecipes(cookbook)
-    .then((recipes) => {
-      listCache.set(cookbook.id, { time: Date.now(), recipes });
+  if (cached && Date.now() - cached.time < LIST_TTL_MS) return withRememberedImages(cookbook.id, cached.recipes);
+  if (!listInflight.has(cookbook.id)) {
+    const promise = loadRecipes(cookbook)
+      .then((recipes) => {
+        const now = Date.now();
+        listCache.set(cookbook.id, { time: now, recipes });
+        listInfo.set(cookbook.id, { updatedAt: new Date(now).toISOString(), stale: false });
+        const cache = readDiskCache();
+        cache.lists = { ...cache.lists, [cookbook.id]: { savedAt: new Date(now).toISOString(), recipes } };
+        writeDiskCache();
+        return recipes;
+      })
+      .finally(() => listInflight.delete(cookbook.id));
+    listInflight.set(cookbook.id, promise);
+  }
+  try {
+    const recipes = await listInflight.get(cookbook.id);
+    return withRememberedImages(cookbook.id, recipes);
+  } catch (error) {
+    // Keep browsing when a source site is down: use the last good list saved on this server.
+    const saved = readDiskCache().lists[cookbook.id];
+    if (saved && Array.isArray(saved.recipes) && saved.recipes.length) {
+      const recipes = withRememberedImages(cookbook.id, saved.recipes);
+      listCache.set(cookbook.id, { time: Date.now() - LIST_TTL_MS + 10 * 60 * 1000, recipes });
+      listInfo.set(cookbook.id, { updatedAt: saved.savedAt || new Date().toISOString(), stale: true });
       return recipes;
-    })
-    .finally(() => listInflight.delete(cookbook.id));
-  listInflight.set(cookbook.id, promise);
-  return promise;
+    }
+    if (cached?.recipes?.length) {
+      listCache.set(cookbook.id, { time: Date.now() - LIST_TTL_MS + 10 * 60 * 1000, recipes: cached.recipes });
+      listInfo.set(cookbook.id, { updatedAt: new Date(cached.time).toISOString(), stale: true });
+      return withRememberedImages(cookbook.id, cached.recipes);
+    }
+    throw error instanceof PublishedError
+      ? error
+      : new PublishedError(`Could not load the recipe list. ${error?.message || ''}`.trim(), 502);
+  }
 }
 
 export function listPublishedCookbooks() {
@@ -867,7 +1061,13 @@ export function listPublishedCookbooks() {
 export async function getPublishedCookbook(id) {
   const cookbook = findCookbook(id);
   const recipes = await recipesFor(cookbook);
-  return { ...publicMeta(cookbook), recipes };
+  const info = listInfo.get(cookbook.id) || {};
+  return {
+    ...publicMeta(cookbook),
+    recipes,
+    updatedAt: info.updatedAt || '',
+    stale: Boolean(info.stale)
+  };
 }
 
 // Reads one recipe from a published cookbook. Only links that are on the cookbook's own list are allowed.
@@ -893,6 +1093,9 @@ export async function getPublishedRecipe(id, rawUrl, options = {}) {
         },
         notice: imported.notice || ''
       };
+      if (result.recipe.image) {
+        rememberImageInList(cookbook.id, listed.url, result.recipe.image);
+      }
       previewCache.set(listed.url, { time: Date.now(), result });
       if (previewCache.size > 80) {
         const oldest = previewCache.keys().next().value;
@@ -903,4 +1106,144 @@ export async function getPublishedRecipe(id, rawUrl, options = {}) {
     .finally(() => previewInflight.delete(listed.url));
   previewInflight.set(listed.url, promise);
   return promise;
+}
+
+// Followed cookbooks with the number of recipes added since the last "Mark as seen" press.
+export async function summarizeFollows(favorites = []) {
+  const entries = Array.isArray(favorites) ? favorites : [];
+  const out = [];
+  for (const item of entries) {
+    const cookbook = COOKBOOKS.find((entry) => entry.id === item.id);
+    if (!cookbook) continue;
+    const summary = {
+      ...publicMeta(cookbook),
+      addedAt: item.addedAt || null,
+      lastVisitAt: item.lastVisitAt || null,
+      newCount: 0,
+      error: ''
+    };
+    try {
+      const recipes = await recipesFor(cookbook);
+      const seen = new Set(Array.isArray(item.knownUrls) ? item.knownUrls.map(publishedUrlKey) : []);
+      summary.newCount = seen.size
+        ? recipes.filter((recipe) => !seen.has(publishedUrlKey(recipe.url))).length
+        : 0;
+    } catch (error) {
+      summary.error = error?.message || 'Could not check this cookbook right now.';
+    }
+    out.push(summary);
+  }
+  return out;
+}
+
+// Searches the recipe lists of all published cookbooks at once, with an optional tag filter.
+// savedKeys holds the URLs the kitchen already saved, so saved flags and hideSaved use the same count.
+export async function searchPublishedCookbooks({ q = '', tag = '', hideSaved = false, savedKeys = new Set() } = {}) {
+  const text = String(q || '').trim().toLowerCase();
+  const wantedTag = String(tag || '').trim();
+  const savedSet = savedKeys instanceof Set ? savedKeys : new Set();
+  const terms = text.split(/\s+/).filter(Boolean).slice(0, 6);
+  const chosen = COOKBOOKS.filter((cookbook) => {
+    if (!wantedTag) return true;
+    return (COOKBOOK_TAGS[cookbook.id] || []).includes(wantedTag);
+  });
+  const failed = [];
+  const lists = await Promise.all(
+    chosen.map(async (cookbook) => {
+      try {
+        return { cookbook, recipes: await recipesFor(cookbook) };
+      } catch (error) {
+        failed.push({ id: cookbook.id, title: cookbook.title, error: error?.message || 'Could not load this cookbook.' });
+        return null;
+      }
+    })
+  );
+  const matches = [];
+  for (const entry of lists) {
+    if (!entry) continue;
+    const { cookbook, recipes } = entry;
+    const meta = publicMeta(cookbook);
+    for (const recipe of recipes) {
+      const haystack = `${recipe.title} ${recipe.category || ''} ${recipe.description || ''} ${meta.title} ${meta.author} ${(meta.tags || []).join(' ')}`.toLowerCase();
+      if (terms.length && !terms.every((term) => haystack.includes(term))) continue;
+      const saved = savedSet.has(publishedUrlKey(recipe.url));
+      if (hideSaved && saved) continue;
+      matches.push({
+        cookbookId: cookbook.id,
+        cookbookTitle: cookbook.title,
+        author: cookbook.author,
+        sourceName: cookbook.sourceName,
+        accent: cookbook.accent,
+        tags: meta.tags || [],
+        title: recipe.title,
+        url: recipe.url,
+        image: recipe.image || '',
+        category: recipe.category || '',
+        description: recipe.description || '',
+        saved
+      });
+    }
+  }
+  return {
+    results: matches.slice(0, 120),
+    total: matches.length,
+    scanned: chosen.length - failed.length,
+    totalCookbooks: chosen.length,
+    failed
+  };
+}
+
+// Loads every source fresh and reports which cookbooks work right now.
+export async function checkPublishedHealth({ persist = true } = {}) {
+  const startedAt = new Date().toISOString();
+  const results = [];
+  const queue = [...COOKBOOKS];
+  async function worker() {
+    while (queue.length) {
+      const cookbook = queue.shift();
+      const started = Date.now();
+      try {
+        const recipes = await loadRecipes(cookbook);
+        const now = Date.now();
+        if (persist) {
+          listCache.set(cookbook.id, { time: now, recipes });
+          listInfo.set(cookbook.id, { updatedAt: new Date(now).toISOString(), stale: false });
+          const cache = readDiskCache();
+          cache.lists = { ...cache.lists, [cookbook.id]: { savedAt: new Date(now).toISOString(), recipes } };
+          writeDiskCache();
+        }
+        results.push({
+          id: cookbook.id,
+          title: cookbook.title,
+          sourceName: cookbook.sourceName,
+          ok: true,
+          recipeCount: recipes.length,
+          ms: now - started,
+          error: '',
+          updatedAt: new Date(now).toISOString()
+        });
+      } catch (error) {
+        results.push({
+          id: cookbook.id,
+          title: cookbook.title,
+          sourceName: cookbook.sourceName,
+          ok: false,
+          recipeCount: 0,
+          ms: Date.now() - started,
+          error: error?.message || 'Could not load this cookbook right now.'
+        });
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: 5 }, worker));
+  results.sort((a, b) => COOKBOOKS.findIndex((c) => c.id === a.id) - COOKBOOKS.findIndex((c) => c.id === b.id));
+  const broken = results.filter((item) => !item.ok);
+  return {
+    checkedAt: new Date().toISOString(),
+    startedAt,
+    total: results.length,
+    healthy: results.length - broken.length,
+    failed: broken.length,
+    results
+  };
 }

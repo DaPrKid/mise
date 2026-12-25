@@ -1,9 +1,42 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
-import { BookMarked, BookOpen, ChevronDown, Download, Globe, LoaderCircle, Plus, Users } from 'lucide-react';
+import {
+  BookMarked,
+  BookOpen,
+  ChevronDown,
+  Download,
+  Globe,
+  LoaderCircle,
+  Plus,
+  Search,
+  Sparkles,
+  Star,
+  Users
+} from 'lucide-react';
 import CookbookCard, { CookbookCover } from '../components/CookbookCard.jsx';
 import CookbookModal from '../components/CookbookModal.jsx';
+import PublishedRecipeCard from '../components/PublishedRecipeCard.jsx';
+import RecipePreviewModal from '../components/RecipePreviewModal.jsx';
 import { api } from '../api.js';
+
+function urlKey(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return '';
+  try {
+    const url = new URL(raw);
+    return `${url.origin.toLowerCase()}${url.pathname.replace(/\/+$/, '')}${url.search}`;
+  } catch {
+    return raw.replace(/\/+$/, '');
+  }
+}
+
+function followsMap(list) {
+  const map = {};
+  for (const item of Array.isArray(list) ? list : []) map[item.id] = item;
+  return map;
+}
+
+const EMPTY_SEARCH = { loading: false, error: '', results: [], total: 0, shown: 0, scanned: 0, totalCookbooks: 0, failed: [] };
 
 export default function CookbooksPage() {
   const { data, refresh, notify } = useOutletContext();
@@ -11,8 +44,18 @@ export default function CookbooksPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [community, setCommunity] = useState({ loading: true, error: '', cookbooks: [] });
   const [published, setPublished] = useState({ loading: true, error: '', cookbooks: [] });
+  const [publishedTags, setPublishedTags] = useState([]);
+  const [follows, setFollows] = useState({});
   const [showAllPublished, setShowAllPublished] = useState(false);
   const [addingId, setAddingId] = useState('');
+  const [addingPublishedId, setAddingPublishedId] = useState('');
+  const [followBusyId, setFollowBusyId] = useState('');
+  const [pubQuery, setPubQuery] = useState('');
+  const [pubTag, setPubTag] = useState('');
+  const [pubHideSaved, setPubHideSaved] = useState(false);
+  const [pubSearch, setPubSearch] = useState(EMPTY_SEARCH);
+  const [pubPreview, setPubPreview] = useState(null);
+  const [savingPreview, setSavingPreview] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -40,7 +83,10 @@ export default function CookbooksPage() {
     api
       .publishedCookbooks()
       .then((response) => {
-        if (active) setPublished({ loading: false, error: '', cookbooks: response.cookbooks || [] });
+        if (active) {
+          setPublished({ loading: false, error: '', cookbooks: response.cookbooks || [] });
+          setPublishedTags(response.tags || []);
+        }
       })
       .catch((error) => {
         if (active) {
@@ -51,10 +97,64 @@ export default function CookbooksPage() {
           });
         }
       });
+    api
+      .publishedFollows()
+      .then((response) => {
+        if (active) setFollows(followsMap(response.follows));
+      })
+      .catch(() => {
+        // Follow counts are extra. The cookbook list still works without them.
+      });
     return () => {
       active = false;
     };
   }, []);
+
+  const savedByUrl = useMemo(() => {
+    const map = new Map();
+    for (const recipe of data.recipes) {
+      if (!recipe.readOnly && recipe.sourceUrl) map.set(urlKey(recipe.sourceUrl), recipe);
+    }
+    return map;
+  }, [data.recipes]);
+
+  const trimmedPubQuery = pubQuery.trim();
+  const searchingPublished = Boolean(trimmedPubQuery || pubHideSaved);
+
+  useEffect(() => {
+    if (!searchingPublished) {
+      setPubSearch(EMPTY_SEARCH);
+      return undefined;
+    }
+    let active = true;
+    setPubSearch((previous) => ({ ...previous, loading: true, error: '' }));
+    const timer = window.setTimeout(() => {
+      api
+        .searchPublished({ q: trimmedPubQuery, tag: pubTag, hideSaved: pubHideSaved })
+        .then((response) => {
+          if (!active) return;
+          setPubSearch({
+            loading: false,
+            error: '',
+            results: response.results || [],
+            total: response.total || 0,
+            shown: response.shown || 0,
+            scanned: response.scanned || 0,
+            totalCookbooks: response.totalCookbooks || 0,
+            failed: response.failed || []
+          });
+        })
+        .catch((error) => {
+          if (active) {
+            setPubSearch({ ...EMPTY_SEARCH, error: error.message || 'Could not search the cookbooks just now.' });
+          }
+        });
+    }, 320);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [searchingPublished, trimmedPubQuery, pubTag, pubHideSaved]);
 
   const handleCreate = async (payload) => {
     const { cookbook } = await api.createCookbook(payload);
@@ -72,6 +172,9 @@ export default function CookbooksPage() {
         cookbook.copiedFrom.ownerName === item.ownerName
     );
 
+  const ownPublishedCopyFor = (item) =>
+    data.cookbooks.find((cookbook) => cookbook.publishedSource?.cookbookId === item.id);
+
   const handleAddCommunity = async (item) => {
     if (addingId) return;
     setAddingId(item.id);
@@ -85,6 +188,140 @@ export default function CookbooksPage() {
       setAddingId('');
     }
   };
+
+  const handleAddPublished = async (item) => {
+    if (addingPublishedId) return;
+    setAddingPublishedId(item.id);
+    try {
+      const { cookbook, existing } = await api.addPublishedCookbook(item.id);
+      await refresh();
+      notify(
+        existing
+          ? `“${cookbook.title}” is already on your shelf. Opening your copy.`
+          : `“${cookbook.title}” is on your shelf. Save recipes from it as you like them.`
+      );
+      navigate(`/cookbooks/${cookbook.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not add that cookbook to your shelf.', 'error');
+      setAddingPublishedId('');
+    }
+  };
+
+  const handleFollowPublished = async (item) => {
+    if (followBusyId) return;
+    setFollowBusyId(item.id);
+    try {
+      const followedNow = Boolean(follows[item.id] || item.followed);
+      const response = followedNow
+        ? await api.unfollowPublishedCookbook(item.id)
+        : await api.followPublishedCookbook(item.id);
+      setFollows(followsMap(response.follows));
+      setPublished((previous) => ({
+        ...previous,
+        cookbooks: previous.cookbooks.map((cookbook) =>
+          cookbook.id === item.id ? { ...cookbook, followed: !followedNow } : cookbook
+        )
+      }));
+      await refresh();
+      notify(
+        followedNow
+          ? `Stopped following ${item.title}.`
+          : `Following ${item.title}. New recipes will get a “New” tag.`
+      );
+    } catch (error) {
+      notify(error.message || 'Could not update this cookbook just now.', 'error');
+    } finally {
+      setFollowBusyId('');
+    }
+  };
+
+  const openPublishedPreview = async (item) => {
+    setPubPreview({ item, loading: true, error: '', recipe: null, notice: '', pastedText: '' });
+    try {
+      const response = await api.publishedRecipe(item.cookbookId, item.url);
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: response.recipe, notice: response.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? {
+              ...previous,
+              loading: false,
+              error: error.message || 'Could not read that recipe right now. Try again, or open the original page.'
+            }
+          : previous
+      );
+    }
+  };
+
+  const retryPublishedPreview = async () => {
+    if (!pubPreview?.item) return;
+    const { item } = pubPreview;
+    setPubPreview((previous) => ({ ...previous, loading: true, error: '' }));
+    try {
+      const response = await api.publishedRecipe(item.cookbookId, item.url);
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, recipe: response.recipe, notice: response.notice || '' }
+          : previous
+      );
+    } catch (error) {
+      setPubPreview((previous) =>
+        previous && previous.item.url === item.url
+          ? { ...previous, loading: false, error: error.message || 'Could not read that recipe right now.' }
+          : previous
+      );
+    }
+  };
+
+  const handlePublishedPaste = async (text) => {
+    if (!pubPreview?.item) return;
+    const { item } = pubPreview;
+    const response = await api.importPaste(text, item.url);
+    setPubPreview((previous) =>
+      previous && previous.item.url === item.url
+        ? {
+            ...previous,
+            error: '',
+            recipe: { ...response.draft, title: item.title },
+            notice: response.notice || 'Recipe read from your pasted text. Check it before saving.',
+            pastedText: text
+          }
+        : previous
+    );
+  };
+
+  const savePublishedPreview = async () => {
+    if (!pubPreview?.item || savingPreview) return;
+    const { item, pastedText } = pubPreview;
+    setSavingPreview(true);
+    try {
+      const { recipe: saved, existing } = await api.savePublishedRecipe(item.cookbookId, item.url, {
+        text: pastedText || ''
+      });
+      await refresh();
+      notify(
+        existing
+          ? `“${saved.title}” is already in your kitchen. Opening your saved copy.`
+          : `“${saved.title}” was saved to your kitchen.`
+      );
+      setPubPreview(null);
+      navigate(`/recipes/${saved.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
+    } finally {
+      setSavingPreview(false);
+    }
+  };
+
+  const visibleCookbooks = pubTag
+    ? published.cookbooks.filter((item) => (item.tags || []).includes(pubTag))
+    : published.cookbooks;
+  const shownCookbooks = showAllPublished || pubTag ? visibleCookbooks : visibleCookbooks.slice(0, 8);
+  const previewSaved = pubPreview ? savedByUrl.get(urlKey(pubPreview.item.url)) : null;
 
   return (
     <div className="page cookbooks-page">
@@ -142,7 +379,7 @@ export default function CookbooksPage() {
           <p className="eyebrow">Published cookbooks</p>
           <h2>Cookbooks from cooks and bakers around the world.</h2>
           <p className="community-shelf-note">
-            Recipe collections published on cooks' own sites and on BBC Food. Pick a cuisine or a kind of food, like Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Open one to look at its recipes. Save any recipe you like to your kitchen.
+            Recipe collections published on cooks' own sites and on BBC Food. Pick a cuisine or a kind of food, like Mexican, Chinese, Korean, Indian, Italian, Greek, BBQ or baking. Follow a cookbook to catch new recipes, add one to your shelf, or open it to look at its recipes. Save any recipe you like to your kitchen.
           </p>
         </div>
         {published.loading ? (
@@ -155,42 +392,205 @@ export default function CookbooksPage() {
           <p className="mini-empty">No published cookbooks are ready right now. Try again later.</p>
         ) : (
           <>
-            <div className="cookbook-grid community-grid">
-              {(showAllPublished ? published.cookbooks : published.cookbooks.slice(0, 8)).map((item) => (
-                <Link
-                  key={item.id}
-                  to={`/cookbooks/published/${item.id}`}
-                  className="community-cookbook-card published-cookbook-card"
-                >
-                  <div className="published-cover" style={{ '--cb-accent': item.accent || '#c65f3c' }}>
-                    <span className="published-cover-source">{item.sourceName}</span>
-                    <strong>{item.author}</strong>
-                  </div>
-                  <div className="cookbook-card-info">
-                    <span className="community-owner">
-                      <Globe size={13} aria-hidden="true" />
-                      {item.sourceName}
-                    </span>
-                    <h3>{item.title}</h3>
-                    <p>{item.description}</p>
-                  </div>
-                  <span className="btn btn-soft btn-sm published-open">
-                    <BookOpen size={15} aria-hidden="true" />
-                    Open cookbook
-                  </span>
-                </Link>
-              ))}
+            <div className="published-tools">
+              <label className="search-field published-all-search">
+                <Search size={17} aria-hidden="true" />
+                <span className="sr-only">Search all published cookbooks</span>
+                <input
+                  value={pubQuery}
+                  onChange={(event) => setPubQuery(event.target.value)}
+                  placeholder={`Search all ${published.cookbooks.length} cookbooks for a dish or ingredient…`}
+                />
+              </label>
+              <label className="published-hide-saved">
+                <input
+                  type="checkbox"
+                  checked={pubHideSaved}
+                  onChange={(event) => setPubHideSaved(event.target.checked)}
+                />
+                Not in my kitchen yet
+              </label>
             </div>
-            {published.cookbooks.length > 8 ? (
-              <button
-                type="button"
-                className="btn btn-soft published-more"
-                onClick={() => setShowAllPublished((value) => !value)}
-              >
-                <ChevronDown size={16} aria-hidden="true" className={showAllPublished ? 'flip' : ''} />
-                {showAllPublished ? 'Show fewer cookbooks' : `Show all ${published.cookbooks.length} cookbooks`}
-              </button>
+            {publishedTags.length > 0 ? (
+              <div className="find-chips published-tag-chips" role="group" aria-label="Cuisines and kinds of food">
+                <button
+                  type="button"
+                  className={`filter-pill ${pubTag === '' ? 'is-active' : ''}`}
+                  aria-pressed={pubTag === ''}
+                  onClick={() => setPubTag('')}
+                >
+                  All
+                </button>
+                {publishedTags.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={`filter-pill ${pubTag === tag ? 'is-active' : ''}`}
+                    aria-pressed={pubTag === tag}
+                    onClick={() => setPubTag(pubTag === tag ? '' : tag)}
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
             ) : null}
+            {searchingPublished ? (
+              <div className="published-search-results">
+                {pubSearch.loading ? (
+                  <p className="side-empty community-shelf-note">
+                    <LoaderCircle size={15} className="spin" aria-hidden="true" /> Searching every published cookbook…
+                  </p>
+                ) : pubSearch.error ? (
+                  <p className="mini-empty">{pubSearch.error}</p>
+                ) : pubSearch.results.length === 0 ? (
+                  <div className="empty-state">
+                    <span className="empty-icon">
+                      <Search size={26} aria-hidden="true" />
+                    </span>
+                    <p className="eyebrow">No matches</p>
+                    <h2>
+                      {pubSummaryLine(pubSearch, trimmedPubQuery, pubTag, pubHideSaved)}
+                    </h2>
+                    <p>Try a shorter word, remove the cuisine filter, or turn off “Not in my kitchen yet”.</p>
+                    <button
+                      type="button"
+                      className="btn btn-soft"
+                      onClick={() => {
+                        setPubQuery('');
+                        setPubHideSaved(false);
+                        setPubTag('');
+                      }}
+                    >
+                      Clear search
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    <div className="results-bar">
+                      <p>
+                        {pubSummaryLine(pubSearch, trimmedPubQuery, pubTag, pubHideSaved)}
+                        {pubSearch.failed?.length ? (
+                          <span className="field-hint">
+                            {' '}
+                            {pubSearch.failed.length} cookbook{pubSearch.failed.length === 1 ? '' : 's'} could not be
+                            checked right now.
+                          </span>
+                        ) : null}
+                      </p>
+                    </div>
+                    <div className="published-recipe-grid">
+                      {pubSearch.results.map((item) => (
+                        <PublishedRecipeCard
+                          key={`${item.cookbookId}-${item.url}`}
+                          recipe={item}
+                          kicker={item.cookbookTitle}
+                          saved={Boolean(savedByUrl.get(urlKey(item.url)) || item.saved)}
+                          originalUrl={item.url}
+                          onOpen={() => openPublishedPreview(item)}
+                        />
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="cookbook-grid community-grid">
+                  {shownCookbooks.map((item) => {
+                    const follow = follows[item.id];
+                    const ownCopy = ownPublishedCopyFor(item);
+                    const busyFollow = followBusyId === item.id;
+                    const busyAdd = addingPublishedId === item.id;
+                    return (
+                      <article
+                        key={item.id}
+                        className="community-cookbook-card published-cookbook-card"
+                      >
+                        <Link to={`/cookbooks/published/${item.id}`} className="published-card-link">
+                          <div className="published-cover" style={{ '--cb-accent': item.accent || '#c65f3c' }}>
+                            <span className="published-cover-source">{item.sourceName}</span>
+                            <strong>{item.author}</strong>
+                          </div>
+                          <div className="cookbook-card-info">
+                            <span className="community-owner">
+                              <Globe size={13} aria-hidden="true" />
+                              {item.sourceName}
+                              {follow?.newCount > 0 ? (
+                                <span className="find-new-pill">
+                                  <Sparkles size={12} aria-hidden="true" />
+                                  {follow.newCount} new
+                                </span>
+                              ) : null}
+                            </span>
+                            <h3>{item.title}</h3>
+                            <p>{item.description}</p>
+                            {item.tags?.length ? (
+                              <span className="published-card-tags">
+                                {item.tags.slice(0, 3).map((tag) => (
+                                  <span key={tag}>{tag}</span>
+                                ))}
+                              </span>
+                            ) : null}
+                          </div>
+                        </Link>
+                        <div className="published-card-actions">
+                          <Link to={`/cookbooks/published/${item.id}`} className="btn btn-soft btn-sm">
+                            <BookOpen size={15} aria-hidden="true" />
+                            Open
+                          </Link>
+                          <button
+                            type="button"
+                            className={`btn btn-soft btn-sm ${follow || item.followed ? 'is-active' : ''}`}
+                            onClick={() => handleFollowPublished(item)}
+                            disabled={busyFollow}
+                            aria-pressed={Boolean(follow || item.followed)}
+                          >
+                            {busyFollow ? (
+                              <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                            ) : (
+                              <Star size={15} aria-hidden="true" fill={follow || item.followed ? 'currentColor' : 'none'} />
+                            )}
+                            {follow || item.followed ? 'Following' : 'Follow'}
+                          </button>
+                          {ownCopy ? (
+                            <Link to={`/cookbooks/${ownCopy.id}`} className="btn btn-soft btn-sm">
+                              <BookMarked size={15} aria-hidden="true" />
+                              Open your copy
+                            </Link>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => handleAddPublished(item)}
+                              disabled={Boolean(addingPublishedId)}
+                            >
+                              {busyAdd ? (
+                                <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                              ) : (
+                                <Download size={15} aria-hidden="true" />
+                              )}
+                              {busyAdd ? 'Adding…' : 'Add to my shelf'}
+                            </button>
+                          )}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                {visibleCookbooks.length > 8 && !pubTag ? (
+                  <button
+                    type="button"
+                    className="btn btn-soft published-more"
+                    onClick={() => setShowAllPublished((value) => !value)}
+                  >
+                    <ChevronDown size={16} aria-hidden="true" className={showAllPublished ? 'flip' : ''} />
+                    {showAllPublished
+                      ? 'Show fewer cookbooks'
+                      : `Show all ${visibleCookbooks.length} cookbooks`}
+                  </button>
+                ) : null}
+              </>
+            )}
           </>
         )}
       </section>
@@ -268,7 +668,45 @@ export default function CookbooksPage() {
         <Link to="/recipes" className="text-link">Browse my recipes</Link>
       </section>
 
+      <RecipePreviewModal
+        open={Boolean(pubPreview)}
+        onClose={() => {
+          if (!savingPreview) setPubPreview(null);
+        }}
+        accent={pubPreview?.item?.accent || '#c65f3c'}
+        eyebrow={pubPreview ? `From ${pubPreview.item.cookbookTitle}` : ''}
+        title={pubPreview?.item?.title || ''}
+        loading={Boolean(pubPreview?.loading)}
+        loadingText={pubPreview ? `Reading ${pubPreview.item.title}…` : 'Reading the recipe…'}
+        error={pubPreview?.error || ''}
+        recipe={pubPreview?.recipe || null}
+        notice={pubPreview?.notice || ''}
+        originalUrl={pubPreview?.item?.url || ''}
+        savedRecipe={previewSaved || null}
+        saving={savingPreview}
+        onSave={savePublishedPreview}
+        onRetry={retryPublishedPreview}
+        onUsePaste={handlePublishedPaste}
+      />
+
       <CookbookModal open={modalOpen} onClose={() => setModalOpen(false)} onSave={handleCreate} />
     </div>
   );
+}
+
+function pubSummaryLine(search, query, tag, hideSaved) {
+  const base = query
+    ? `“${query}”`
+    : tag
+      ? `${tag} recipes`
+      : 'Recipes';
+  const bits = [];
+  if (tag && query) bits.push(`in ${tag}`);
+  if (hideSaved) bits.push('not in your kitchen yet');
+  const suffix = bits.length ? ` ${bits.join(', ')}` : '';
+  if (search.loading) return `Searching for ${base}${suffix}…`;
+  if (search.total > 0) {
+    return `${search.total.toLocaleString()} ${search.total === 1 ? 'recipe' : 'recipes'} for ${base}${suffix} across ${search.scanned || search.totalCookbooks} cookbooks.${search.shown < search.total ? ` Showing the first ${search.shown}.` : ''}`;
+  }
+  return `No recipes found for ${base}${suffix}.`;
 }

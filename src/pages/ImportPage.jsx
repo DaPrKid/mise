@@ -229,6 +229,8 @@ export default function ImportPage() {
   const [result, setResult] = useState(null);
   const [queue, setQueue] = useState([]);
   const [activeQueueUrl, setActiveQueueUrl] = useState('');
+  const [batchCookbook, setBatchCookbook] = useState('');
+  const [newCookbookTitle, setNewCookbookTitle] = useState('');
   const [draftRestored, setDraftRestored] = useState(false);
   const [bookmarkNotice, setBookmarkNotice] = useState('');
   const [bookmarkCopied, setBookmarkCopied] = useState(false);
@@ -595,6 +597,8 @@ export default function ImportPage() {
     const items = links.map((link) => ({ url: link, status: 'waiting', result: null, error: '' }));
     setQueue(items);
     setActiveQueueUrl('');
+    setBatchCookbook('');
+    setNewCookbookTitle('');
     setResult(null);
     setError('');
     setBlockedHelp(false);
@@ -704,9 +708,26 @@ export default function ImportPage() {
 
   const handleSave = async (payload, cookbookIds) => {
     const { recipe } = await api.createRecipe(payload);
-    if (cookbookIds.length > 0) {
-      await Promise.all(cookbookIds.map((cookbookId) => api.addRecipeToCookbook(cookbookId, recipe.id)));
+    let allCookbookIds = [...cookbookIds];
+    if (queue.length > 0 && batchCookbook) {
+      if (batchCookbook === '__new__') {
+        const title = newCookbookTitle.trim();
+        if (!title) throw new Error('Give the new cookbook a name first, or pick another cookbook.');
+        const { cookbook } = await api.createCookbook({
+          title,
+          description: 'Recipes from a list of imported links.',
+          accent: '#c65f3c'
+        });
+        setBatchCookbook(cookbook.id);
+        allCookbookIds = [...new Set([...allCookbookIds, cookbook.id])];
+      } else {
+        allCookbookIds = [...new Set([...allCookbookIds, batchCookbook])];
+      }
+    }
+    if (allCookbookIds.length > 0) {
+      await Promise.all(allCookbookIds.map((cookbookId) => api.addRecipeToCookbook(cookbookId, recipe.id)));
       await refresh();
+      cookbookIds = allCookbookIds;
     } else {
       await refresh();
     }
@@ -832,6 +853,40 @@ export default function ImportPage() {
           </span>
         </header>
         <div className="import-queue">
+          <div className="import-queue-cookbook">
+            <label className="field">
+              <span className="field-label">Add saved recipes from this list to a cookbook</span>
+              <select
+                className="input select"
+                value={batchCookbook}
+                onChange={(event) => setBatchCookbook(event.target.value)}
+                disabled={loading}
+              >
+                <option value="">No cookbook</option>
+                {data.cookbooks.map((cookbook) => (
+                  <option key={cookbook.id} value={cookbook.id}>
+                    {cookbook.title}
+                  </option>
+                ))}
+                <option value="__new__">New cookbook from these links…</option>
+              </select>
+              <span className="field-hint">
+                Every recipe you save from this list goes into the cookbook you pick.
+              </span>
+            </label>
+            {batchCookbook === '__new__' ? (
+              <label className="field">
+                <span className="field-label">New cookbook name</span>
+                <input
+                  className="input"
+                  value={newCookbookTitle}
+                  onChange={(event) => setNewCookbookTitle(event.target.value)}
+                  placeholder="Weeknight dinners"
+                  maxLength={80}
+                />
+              </label>
+            ) : null}
+          </div>
           <div className="results-bar">
             <p>
               <strong>{queue.length}</strong> {queue.length === 1 ? 'link' : 'links'} · <strong>{readyCount}</strong> ready

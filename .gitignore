@@ -5,6 +5,8 @@ shots/
 *.log
 server/data/db.json
 server/data/db.json.tmp
+server/data/published-cache.json
+server/data/published-cache.json.tmp
 server/data/uploads/
 server/data/models/
 server/data/ocr-cache/

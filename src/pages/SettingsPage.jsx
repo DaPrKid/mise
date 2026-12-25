@@ -8,6 +8,7 @@ import {
   Globe,
   KeyRound,
   Laptop,
+  LoaderCircle,
   LockKeyhole,
   LogOut,
   Mail,
@@ -115,12 +116,36 @@ export default function SettingsPage() {
   const [sessionsBusy, setSessionsBusy] = useState(null);
   const [sessionsLoading, setSessionsLoading] = useState(true);
 
+  // Cookbook source health (admin)
+  const [healthBusy, setHealthBusy] = useState(false);
+  const [health, setHealth] = useState(null);
+  const [healthError, setHealthError] = useState('');
+
   // Install
   const [installEvent, setInstallEvent] = useState(null);
   const [installed, setInstalled] = useState(() => {
     if (typeof window === 'undefined') return false;
     return window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator.standalone === true;
   });
+
+  const runCookbookHealth = async () => {
+    if (healthBusy) return;
+    setHealthBusy(true);
+    setHealthError('');
+    try {
+      const response = await api.publishedHealth();
+      setHealth(response);
+      notify(
+        response.failed
+          ? `Checked ${response.total} cookbook sources. ${response.failed} had a problem.`
+          : `All ${response.total} cookbook sources answered.`
+      );
+    } catch (error) {
+      setHealthError(error.message || 'Could not check the cookbook sources just now.');
+    } finally {
+      setHealthBusy(false);
+    }
+  };
 
   const initial = (user?.name || 'M').trim().charAt(0).toUpperCase() || 'M';
   const twoFactorOn = Boolean(user?.twoFactorEnabled);
@@ -898,24 +923,79 @@ export default function SettingsPage() {
         </section>
 
         {user?.role === 'admin' ? (
-          <section className="settings-card admin-card">
-            <div className="settings-card-head">
-              <span className="settings-icon"><Users size={19} aria-hidden="true" /></span>
-              <div>
-                <p className="eyebrow">Admin</p>
-                <h2>People on this server</h2>
+          <>
+            <section className="settings-card admin-card">
+              <div className="settings-card-head">
+                <span className="settings-icon"><Users size={19} aria-hidden="true" /></span>
+                <div>
+                  <p className="eyebrow">Admin</p>
+                  <h2>People on this server</h2>
+                </div>
               </div>
-            </div>
-            <p className="settings-note">
-              Add new people, give them a user or admin role, and remove accounts you no longer need.
-            </p>
-            <div className="settings-actions">
-              <Link to="/people" className="btn btn-primary btn-sm">
-                <Users size={15} aria-hidden="true" />
-                Manage people
-              </Link>
-            </div>
-          </section>
+              <p className="settings-note">
+                Add new people, give them a user or admin role, and remove accounts you no longer need.
+              </p>
+              <div className="settings-actions">
+                <Link to="/people" className="btn btn-primary btn-sm">
+                  <Users size={15} aria-hidden="true" />
+                  Manage people
+                </Link>
+              </div>
+            </section>
+
+            <section className="settings-card cookbook-health-card">
+              <div className="settings-card-head">
+                <span className="settings-icon"><Globe size={19} aria-hidden="true" /></span>
+                <div>
+                  <p className="eyebrow">Admin</p>
+                  <h2>Cookbook sources</h2>
+                </div>
+              </div>
+              <p className="settings-note">
+                Check that every published cookbook source answers and has recipes. The same check runs every week on GitHub.
+              </p>
+              {healthError ? (
+                <p className="form-error" role="alert">{healthError}</p>
+              ) : null}
+              {health ? (
+                <div className="health-results">
+                  <p className={`health-summary ${health.failed ? 'has-failures' : ''}`}>
+                    {health.failed
+                      ? `${health.healthy} of ${health.total} sources answered. ${health.failed} had a problem.`
+                      : `All ${health.total} sources answered with recipes.`}
+                    <span className="health-time"> Checked {sessionTime(health.checkedAt)}.</span>
+                  </p>
+                  {health.results?.some((item) => !item.ok) ? (
+                    <ul className="health-failed-list">
+                      {health.results
+                        .filter((item) => !item.ok)
+                        .map((item) => (
+                          <li key={item.id}>
+                            <strong>{item.title || item.id}</strong>
+                            <span>{item.error || 'No recipes found.'}</span>
+                          </li>
+                        ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+              <div className="settings-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={runCookbookHealth}
+                  disabled={healthBusy}
+                >
+                  {healthBusy ? (
+                    <LoaderCircle size={15} className="spin" aria-hidden="true" />
+                  ) : (
+                    <RefreshCw size={15} aria-hidden="true" />
+                  )}
+                  {healthBusy ? 'Checking sources…' : 'Check cookbook sources'}
+                </button>
+              </div>
+            </section>
+          </>
         ) : null}
       </div>
 

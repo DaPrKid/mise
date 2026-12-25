@@ -29,6 +29,7 @@ export function emptyKitchen() {
     pantry: [],
     planShares: [],
     favoriteSites: [],
+    favoriteCookbooks: [],
     settings: { units: 'original' }
   };
 }
@@ -51,6 +52,23 @@ export function normalizeFavoriteSite(entry) {
     result.knownUrls = entry.knownUrls
       .filter((url) => typeof url === 'string' && /^https?:\/\//i.test(url))
       .slice(0, 4000);
+  }
+  return result;
+}
+
+export function normalizeFavoriteCookbook(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const id = String(entry.id || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]{2,60}$/.test(id)) return null;
+  const now = new Date().toISOString();
+  const addedAt = typeof entry.addedAt === 'string' && !Number.isNaN(Date.parse(entry.addedAt)) ? entry.addedAt : now;
+  const lastVisitAt = typeof entry.lastVisitAt === 'string' && !Number.isNaN(Date.parse(entry.lastVisitAt)) ? entry.lastVisitAt : addedAt;
+  const result = { id, addedAt, lastVisitAt };
+  // Recipe links seen at the last "Mark as seen" press, so new recipes can be spotted.
+  if (Array.isArray(entry.knownUrls)) {
+    result.knownUrls = entry.knownUrls
+      .filter((url) => typeof url === 'string' && /^https?:\/\//i.test(url))
+      .slice(0, 400);
   }
   return result;
 }
@@ -148,6 +166,9 @@ export function normalizeKitchen(input) {
     planShares: Array.isArray(raw.planShares) ? raw.planShares.map(normalizePlanShare).filter(Boolean) : [],
     favoriteSites: Array.isArray(raw.favoriteSites)
       ? raw.favoriteSites.map(normalizeFavoriteSite).filter(Boolean).filter((item, index, arr) => arr.findIndex((other) => other.site === item.site) === index)
+      : [],
+    favoriteCookbooks: Array.isArray(raw.favoriteCookbooks)
+      ? raw.favoriteCookbooks.map(normalizeFavoriteCookbook).filter(Boolean).filter((item, index, arr) => arr.findIndex((other) => other.id === item.id) === index)
       : [],
     settings: normalizeSettings(raw.settings)
   };

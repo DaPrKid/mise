@@ -2,20 +2,20 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   BookOpen,
-  Check,
   ChevronLeft,
-  Clock,
   Download,
   ExternalLink,
   Globe,
   LoaderCircle,
   RefreshCw,
   Search,
+  Sparkles,
+  Star,
   Users
 } from 'lucide-react';
-import Modal from '../components/Modal.jsx';
+import RecipePreviewModal from '../components/RecipePreviewModal.jsx';
+import PublishedRecipeCard from '../components/PublishedRecipeCard.jsx';
 import { api } from '../api.js';
-import { CATEGORY_META, formatAmount, formatDuration, totalTime } from '../lib/format.js';
 
 function urlKey(value) {
   const raw = String(value || '').trim();
@@ -28,6 +28,13 @@ function urlKey(value) {
   }
 }
 
+function formatDate(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+
 export default function PublishedCookbookPage() {
   const { id } = useParams();
   const { data, refresh, notify } = useOutletContext();
@@ -35,12 +42,15 @@ export default function PublishedCookbookPage() {
   const [state, setState] = useState({ loading: true, error: '', cookbook: null });
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState('');
+  const [hideSaved, setHideSaved] = useState(false);
   const [selected, setSelected] = useState(null);
   const [previews, setPreviews] = useState({});
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [badImages, setBadImages] = useState({});
+  const [followBusy, setFollowBusy] = useState(false);
+  const [seenBusy, setSeenBusy] = useState(false);
+  const [shelfBusy, setShelfBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -77,11 +87,12 @@ export default function PublishedCookbookPage() {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return recipes;
-    return recipes.filter((recipe) =>
-      `${recipe.title} ${recipe.category || ''} ${recipe.description || ''}`.toLowerCase().includes(q)
-    );
-  }, [recipes, query]);
+    return recipes.filter((recipe) => {
+      if (hideSaved && savedByUrl.has(urlKey(recipe.url))) return false;
+      if (!q) return true;
+      return `${recipe.title} ${recipe.category || ''} ${recipe.description || ''}`.toLowerCase().includes(q);
+    });
+  }, [recipes, query, hideSaved, savedByUrl]);
 
   const openPreview = async (recipe) => {
     setSelected(recipe);
@@ -92,7 +103,7 @@ export default function PublishedCookbookPage() {
       const response = await api.publishedRecipe(id, recipe.url);
       setPreviews((previous) => ({
         ...previous,
-        [recipe.url]: { recipe: response.recipe, notice: response.notice || '' }
+        [recipe.url]: { recipe: response.recipe, notice: response.notice || '', pastedText: '' }
       }));
     } catch (error) {
       setPreviewError(error.message || 'Could not read that recipe right now. Try again, or open the original page.');
@@ -109,13 +120,27 @@ export default function PublishedCookbookPage() {
       const response = await api.publishedRecipe(id, selected.url);
       setPreviews((previous) => ({
         ...previous,
-        [selected.url]: { recipe: response.recipe, notice: response.notice || '' }
+        [selected.url]: { recipe: response.recipe, notice: response.notice || '', pastedText: '' }
       }));
     } catch (error) {
       setPreviewError(error.message || 'Could not read that recipe right now. Try again, or open the original page.');
     } finally {
       setPreviewLoading(false);
     }
+  };
+
+  const handleUsePaste = async (text) => {
+    if (!selected) return;
+    const response = await api.importPaste(text, selected.url);
+    setPreviews((previous) => ({
+      ...previous,
+      [selected.url]: {
+        recipe: { ...response.draft, title: selected.title },
+        notice: response.notice || 'Recipe read from your pasted text. Check it before saving.',
+        pastedText: text
+      }
+    }));
+    setPreviewError('');
   };
 
   const closePreview = () => {
@@ -133,7 +158,10 @@ export default function PublishedCookbookPage() {
     if (!selected || saving) return;
     setSaving(true);
     try {
-      const { recipe: saved, existing } = await api.savePublishedRecipe(id, selected.url);
+      const { recipe: saved, existing } = await api.savePublishedRecipe(id, selected.url, {
+        text: preview?.pastedText || '',
+        cookbookId: cookbook?.ownCookbookId || ''
+      });
       await refresh();
       notify(
         existing
@@ -146,6 +174,87 @@ export default function PublishedCookbookPage() {
       notify(error.message || 'Could not save that recipe to your kitchen.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const toggleFollow = async () => {
+    if (!cookbook || followBusy) return;
+    setFollowBusy(true);
+    try {
+      if (cookbook.followed) {
+        await api.unfollowPublishedCookbook(id);
+        await refresh();
+        setState((previous) => ({
+          ...previous,
+          cookbook: {
+            ...previous.cookbook,
+            followed: false,
+            newCount: 0,
+            lastVisitAt: null,
+            recipes: previous.cookbook.recipes.map((recipe) => ({ ...recipe, isNew: false }))
+          }
+        }));
+        notify(`Stopped following ${cookbook.title}.`);
+      } else {
+        await api.followPublishedCookbook(id);
+        await refresh();
+        setState((previous) => ({
+          ...previous,
+          cookbook: {
+            ...previous.cookbook,
+            followed: true,
+            newCount: 0,
+            lastVisitAt: new Date().toISOString(),
+            recipes: previous.cookbook.recipes.map((recipe) => ({ ...recipe, isNew: false }))
+          }
+        }));
+        notify(`Following ${cookbook.title}. New recipes will get a “New” tag.`);
+      }
+    } catch (error) {
+      notify(error.message || 'Could not update this cookbook just now.', 'error');
+    } finally {
+      setFollowBusy(false);
+    }
+  };
+
+  const markSeen = async () => {
+    if (seenBusy) return;
+    setSeenBusy(true);
+    try {
+      await api.markPublishedSeen(id);
+      await refresh();
+      setState((previous) => ({
+        ...previous,
+        cookbook: {
+          ...previous.cookbook,
+          newCount: 0,
+          lastVisitAt: new Date().toISOString(),
+          recipes: previous.cookbook.recipes.map((recipe) => ({ ...recipe, isNew: false }))
+        }
+      }));
+      notify('New recipes in this cookbook are marked as seen.');
+    } catch (error) {
+      notify(error.message || 'Could not mark this cookbook as seen.', 'error');
+    } finally {
+      setSeenBusy(false);
+    }
+  };
+
+  const addToShelf = async () => {
+    if (!cookbook || shelfBusy) return;
+    setShelfBusy(true);
+    try {
+      const { cookbook: shelf, existing } = await api.addPublishedCookbook(id);
+      await refresh();
+      notify(
+        existing
+          ? `“${shelf.title}” is already on your shelf. Opening your copy.`
+          : `“${shelf.title}” is on your shelf. Save recipes from it as you like them.`
+      );
+      navigate(`/cookbooks/${shelf.id}`);
+    } catch (error) {
+      notify(error.message || 'Could not add this cookbook to your shelf.', 'error');
+      setShelfBusy(false);
     }
   };
 
@@ -196,8 +305,7 @@ export default function PublishedCookbookPage() {
   }
 
   const accent = cookbook.accent || '#c65f3c';
-  const categoryMeta = previewRecipe ? CATEGORY_META[previewRecipe.category] : null;
-  const minutes = previewRecipe ? totalTime(previewRecipe) : 0;
+  const updatedText = formatDate(cookbook.updatedAt);
 
   return (
     <div className="page published-cookbook-page">
@@ -233,25 +341,100 @@ export default function PublishedCookbookPage() {
               <ExternalLink size={14} aria-hidden="true" />
             </a>
           </div>
+          {cookbook.tags?.length ? (
+            <div className="published-tag-row">
+              {cookbook.tags.map((tag) => (
+                <span key={tag} className="published-tag-pill">
+                  {tag}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <div className="detail-actions published-hero-actions">
+            {cookbook.ownCookbookId ? (
+              <Link to={`/cookbooks/${cookbook.ownCookbookId}`} className="btn btn-primary btn-lg">
+                <BookOpen size={17} aria-hidden="true" />
+                Open your copy
+              </Link>
+            ) : (
+              <button type="button" className="btn btn-primary btn-lg" onClick={addToShelf} disabled={shelfBusy}>
+                {shelfBusy ? (
+                  <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                ) : (
+                  <Download size={17} aria-hidden="true" />
+                )}
+                {shelfBusy ? 'Adding…' : 'Add to my shelf'}
+              </button>
+            )}
+            <button
+              type="button"
+              className={`btn btn-soft btn-lg ${cookbook.followed ? 'is-active' : ''}`}
+              onClick={toggleFollow}
+              disabled={followBusy}
+              aria-pressed={cookbook.followed}
+            >
+              {followBusy ? (
+                <LoaderCircle size={17} className="spin" aria-hidden="true" />
+              ) : (
+                <Star size={17} aria-hidden="true" fill={cookbook.followed ? 'currentColor' : 'none'} />
+              )}
+              {followBusy ? 'Saving…' : cookbook.followed ? 'Following' : 'Follow cookbook'}
+            </button>
+          </div>
         </div>
       </section>
+
+      {cookbook.followed && cookbook.newCount > 0 ? (
+        <div className="find-new-banner" role="status">
+          <Sparkles size={15} aria-hidden="true" />
+          <div>
+            <strong>
+              {cookbook.newCount} new {cookbook.newCount === 1 ? 'recipe' : 'recipes'} in this cookbook since your last
+              visit.
+            </strong>
+            <span>New ones have a “New” tag.</span>
+          </div>
+          <button type="button" className="btn btn-soft btn-sm" onClick={markSeen} disabled={seenBusy}>
+            <Sparkles size={14} aria-hidden="true" />
+            {seenBusy ? 'Saving…' : 'Mark as seen'}
+          </button>
+        </div>
+      ) : null}
 
       <div className="results-bar published-bar">
         <p>
           <strong>{filtered.length}</strong> {filtered.length === 1 ? 'recipe' : 'recipes'} to look at. Nothing is saved
           until you choose it.
+          {updatedText ? (
+            <span className={`published-updated ${cookbook.stale ? 'is-stale' : ''}`}>
+              {' '}
+              {cookbook.stale
+                ? `Showing the last saved list from ${updatedText}. The source site could not be read just now.`
+                : `List updated ${updatedText}.`}
+            </span>
+          ) : null}
         </p>
-        {recipes.length > 6 ? (
-          <label className="search-field compact published-search">
-            <Search size={16} aria-hidden="true" />
-            <span className="sr-only">Search this cookbook</span>
+        <div className="published-bar-tools">
+          <label className="published-hide-saved">
             <input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search this cookbook…"
+              type="checkbox"
+              checked={hideSaved}
+              onChange={(event) => setHideSaved(event.target.checked)}
             />
+            Not in my kitchen yet
           </label>
-        ) : null}
+          {recipes.length > 6 ? (
+            <label className="search-field compact published-search">
+              <Search size={16} aria-hidden="true" />
+              <span className="sr-only">Search this cookbook</span>
+              <input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="Search this cookbook…"
+              />
+            </label>
+          ) : null}
+        </div>
       </div>
 
       {filtered.length > 0 ? (
@@ -259,51 +442,13 @@ export default function PublishedCookbookPage() {
           {filtered.map((recipe) => {
             const saved = savedByUrl.get(urlKey(recipe.url));
             return (
-              <article key={recipe.url} className={`published-recipe-card ${saved ? 'is-saved' : ''}`}>
-                <button
-                  type="button"
-                  className="published-recipe-main"
-                  onClick={() => openPreview(recipe)}
-                  aria-label={`Look at ${recipe.title}`}
-                >
-                  <span className="published-recipe-thumb">
-                    {recipe.image && !badImages[recipe.url] ? (
-                      <img
-                        src={recipe.image}
-                        alt=""
-                        loading="lazy"
-                        onError={() => setBadImages((previous) => ({ ...previous, [recipe.url]: true }))}
-                      />
-                    ) : (
-                      <span className="published-thumb-letter" aria-hidden="true">
-                        {(recipe.title || '?').charAt(0)}
-                      </span>
-                    )}
-                  </span>
-                  <span className="published-recipe-body">
-                    {recipe.category ? <span className="published-recipe-kicker">{recipe.category}</span> : null}
-                    <span className="published-recipe-title">{recipe.title}</span>
-                    {recipe.description ? <span className="published-recipe-desc">{recipe.description}</span> : null}
-                  </span>
-                </button>
-                <div className="published-recipe-foot">
-                  {saved ? (
-                    <span className="published-saved-badge">
-                      <Check size={13} aria-hidden="true" />
-                      In your kitchen
-                    </span>
-                  ) : null}
-                  <a
-                    className="published-original-link"
-                    href={recipe.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    Original page
-                    <ExternalLink size={12} aria-hidden="true" />
-                  </a>
-                </div>
-              </article>
+              <PublishedRecipeCard
+                key={recipe.url}
+                recipe={recipe}
+                saved={Boolean(saved)}
+                isNew={Boolean(recipe.isNew)}
+                onOpen={openPreview}
+              />
             );
           })}
         </div>
@@ -314,173 +459,38 @@ export default function PublishedCookbookPage() {
           </span>
           <p className="eyebrow">No matches</p>
           <h2>No recipes match that search.</h2>
-          <p>Try a different word, or clear the search to see all recipes again.</p>
-          <button type="button" className="btn btn-soft" onClick={() => setQuery('')}>
+          <p>Try a different word, or clear the search and filters to see all recipes again.</p>
+          <button
+            type="button"
+            className="btn btn-soft"
+            onClick={() => {
+              setQuery('');
+              setHideSaved(false);
+            }}
+          >
             Clear search
           </button>
         </div>
       )}
 
-      <Modal
+      <RecipePreviewModal
         open={Boolean(selected)}
         onClose={closePreview}
-        className="published-recipe-modal"
-        label={selected ? `${selected.title} recipe` : 'Recipe'}
-      >
-        {selected ? (
-          <>
-            <div className="published-modal-hero" style={{ '--cb-accent': accent }}>
-              {previewRecipe?.image ? (
-                <img
-                  src={previewRecipe.image}
-                  alt=""
-                  onError={(event) => {
-                    event.currentTarget.style.display = 'none';
-                  }}
-                />
-              ) : (
-                <span className="published-modal-mark" aria-hidden="true">
-                  <Globe size={38} />
-                </span>
-              )}
-            </div>
-            <div className="published-modal-body">
-              {previewLoading && !previewRecipe ? (
-                <div className="published-modal-state">
-                  <LoaderCircle size={24} className="spin" aria-hidden="true" />
-                  <h2>Reading the recipe from {cookbook.sourceName}…</h2>
-                  <p>This can take a few seconds.</p>
-                </div>
-              ) : previewError && !previewRecipe ? (
-                <div className="published-modal-state">
-                  <span className="modal-icon">
-                    <Globe size={21} aria-hidden="true" />
-                  </span>
-                  <h2>We could not read this recipe.</h2>
-                  <p>{previewError}</p>
-                  <div className="modal-actions">
-                    <a
-                      href={selected.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-soft"
-                    >
-                      <ExternalLink size={15} aria-hidden="true" />
-                      Open original page
-                    </a>
-                    <button type="button" className="btn btn-primary" onClick={retryPreview}>
-                      <RefreshCw size={15} aria-hidden="true" />
-                      Try again
-                    </button>
-                  </div>
-                </div>
-              ) : previewRecipe ? (
-                <>
-                  <div className="published-modal-head">
-                    <p className="eyebrow">From {cookbook.sourceName}</p>
-                    <h2>{previewRecipe.title}</h2>
-                    {previewRecipe.description ? <p>{previewRecipe.description}</p> : null}
-                    <div className="published-modal-meta">
-                      {minutes > 0 ? (
-                        <span>
-                          <Clock size={14} aria-hidden="true" />
-                          {formatDuration(minutes)}
-                        </span>
-                      ) : null}
-                      {previewRecipe.baseServings ? (
-                        <span>
-                          <Users size={14} aria-hidden="true" />
-                          Serves {previewRecipe.baseServings}
-                        </span>
-                      ) : null}
-                      {categoryMeta ? <span>{categoryMeta.label}</span> : null}
-                    </div>
-                  </div>
-
-                  <section className="published-preview-section">
-                    <h3>Ingredients</h3>
-                    <ul className="ingredient-list">
-                      {(previewRecipe.ingredients || []).map((ingredient, index) => {
-                        const amount =
-                          ingredient.amount !== null && ingredient.amount !== undefined && ingredient.amount !== ''
-                            ? formatAmount(ingredient.amount)
-                            : '';
-                        const unit =
-                          ingredient.unit && !['whole', 'item', 'items'].includes(String(ingredient.unit).toLowerCase())
-                            ? String(ingredient.unit)
-                            : '';
-                        return (
-                          <li key={`${ingredient.name}-${index}`}>
-                            <span className="ing-bullet" aria-hidden="true" />
-                            <div className="ing-text">
-                              {amount ? <strong className="ing-amount">{amount}</strong> : null}
-                              <span className="ing-name">{[unit, ingredient.name].filter(Boolean).join(' ')}</span>
-                              {ingredient.note ? <span className="ing-note">, {ingredient.note}</span> : null}
-                            </div>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  </section>
-
-                  <section className="published-preview-section">
-                    <h3>Method</h3>
-                    {(previewRecipe.steps || []).length > 0 ? (
-                      <ol className="method-list">
-                        {(previewRecipe.steps || []).map((step, index) => (
-                          <li key={index}>
-                            <span className="step-num" aria-hidden="true">
-                              {String(index + 1).padStart(2, '0')}
-                            </span>
-                            <p>{step}</p>
-                          </li>
-                        ))}
-                      </ol>
-                    ) : (
-                      <p className="community-shelf-note">
-                        No method steps were found on the page. Open the original page to read them.
-                      </p>
-                    )}
-                  </section>
-
-                  {preview?.notice ? <p className="published-preview-note">{preview.notice}</p> : null}
-
-                  <div className="modal-actions">
-                    <a
-                      href={selected.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-ghost"
-                    >
-                      <ExternalLink size={15} aria-hidden="true" />
-                      Open original page
-                    </a>
-                    {selectedSaved ? (
-                      <Link
-                        to={`/recipes/${selectedSaved.id}`}
-                        className="btn btn-primary"
-                        onClick={closePreview}
-                      >
-                        <BookOpen size={15} aria-hidden="true" />
-                        Open your saved recipe
-                      </Link>
-                    ) : (
-                      <button type="button" className="btn btn-primary" onClick={handleSave} disabled={saving}>
-                        {saving ? (
-                          <LoaderCircle size={15} className="spin" aria-hidden="true" />
-                        ) : (
-                          <Download size={15} aria-hidden="true" />
-                        )}
-                        {saving ? 'Saving…' : 'Save to my kitchen'}
-                      </button>
-                    )}
-                  </div>
-                </>
-              ) : null}
-            </div>
-          </>
-        ) : null}
-      </Modal>
+        accent={accent}
+        eyebrow={`From ${cookbook.sourceName}`}
+        title={selected?.title || ''}
+        loading={previewLoading}
+        loadingText={`Reading the recipe from ${cookbook.sourceName}…`}
+        error={previewError}
+        recipe={previewRecipe}
+        notice={preview?.notice || ''}
+        originalUrl={selected?.url || ''}
+        savedRecipe={selectedSaved}
+        saving={saving}
+        onSave={handleSave}
+        onRetry={retryPreview}
+        onUsePaste={handleUsePaste}
+      />
     </div>
   );
 }

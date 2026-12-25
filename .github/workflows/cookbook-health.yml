@@ -1,0 +1,25 @@
+name: Cookbook health
+
+# Checks that every published cookbook source still gives a recipe list.
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: Check cookbook sources
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install packages
+        run: npm ci
+
+      - name: Check every published cookbook
+        run: npm run check:cookbooks
