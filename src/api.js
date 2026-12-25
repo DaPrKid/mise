@@ -131,17 +131,19 @@ export const api = {
     request(`/api/recipes/${id}/save`, { method: 'POST', body: { cookbookId } }),
 
   publishedCookbooks: () => request('/api/published/cookbooks'),
-  publishedCookbook: (id, { page = 0, type = '' } = {}) => {
+  publishedCookbook: (id, { page = 0, type = '', q = '', hideSaved = false } = {}) => {
     const params = new URLSearchParams();
     if (Number(page) > 0) params.set('page', String(page));
     if (type) params.set('type', type);
+    if (q) params.set('q', q);
+    if (hideSaved) params.set('hideSaved', '1');
     const query = params.toString();
     return request(`/api/published/cookbooks/${encodeURIComponent(id)}${query ? `?${query}` : ''}`);
   },
-  refreshPublishedCookbook: (id, { page = 0, type = '' } = {}) =>
+  refreshPublishedCookbook: (id, { page = 0, type = '', q = '', hideSaved = false } = {}) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/refresh`, {
       method: 'POST',
-      body: { page, type }
+      body: { page, type, q, hideSaved }
     }),
   publishedRecipe: (id, url) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),

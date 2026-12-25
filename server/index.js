@@ -1047,13 +1047,17 @@ app.get(
   })
 );
 
-async function publishedDetailFor(req, id, { page = 0, type = '', refresh = false } = {}) {
+async function publishedDetailFor(req, id, { page = 0, type = '', q = '', hideSaved = false, refresh = false } = {}) {
   const kitchen = req.kitchen;
   const favorite = (kitchen.favoriteCookbooks || []).find((item) => item.id === String(id || '').trim()) || null;
   const seenUrls = favorite?.knownUrls || null;
+  const savedKeys = new Set(
+    kitchen.recipes.map((recipe) => publishedUrlKey(recipe.sourceUrl)).filter(Boolean)
+  );
+  const options = { page, type, q, hideSaved, seenUrls, savedKeys };
   const cookbook = refresh
-    ? await refreshPublishedCookbook(id, { page, type, seenUrls })
-    : await getPublishedCookbook(id, { page, type, seenUrls });
+    ? await refreshPublishedCookbook(id, options)
+    : await getPublishedCookbook(id, options);
   const ownCopy = kitchen.cookbooks.find((item) => item.publishedSource?.cookbookId === cookbook.id) || null;
   return {
     ...cookbook,
@@ -1068,7 +1072,9 @@ app.get(
   asyncRoute(async (req, res) => {
     const cookbook = await publishedDetailFor(req, req.params.id, {
       page: req.query.page,
-      type: req.query.type
+      type: req.query.type,
+      q: cleanString(req.query.q, 120),
+      hideSaved: req.query.hideSaved === '1' || req.query.hideSaved === 'true'
     });
     res.json({ cookbook });
   })
@@ -1081,6 +1087,8 @@ app.post(
     const cookbook = await publishedDetailFor(req, req.params.id, {
       page: req.body?.page,
       type: req.body?.type || '',
+      q: cleanString(req.body?.q, 120),
+      hideSaved: req.body?.hideSaved === true || req.body?.hideSaved === '1' || req.body?.hideSaved === 'true',
       refresh: true
     });
     res.json({ cookbook });

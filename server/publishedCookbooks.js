@@ -631,8 +631,8 @@ const FOOD_TYPE_RULES = [
   ['Salads', /\b(salads?|slaw|dressings?)\b/i],
   ['Sides', /\b(side dishes?|sides?|stuffings?|accompaniments?)\b/i],
   ['Bread', /\b(breads?|sourdough|loaf|loaves|baguette|brioche|focaccia|rolls?|flatbread|pita|naan|challah|rye|ciabatta|pretzels?|croissants?)\b/i],
-  ['Desserts', /\b(desserts?|cakes?|cookies?|biscuits?|brownies?|pudding|tarts?|cheesecakes?|ice creams?|sorbets?|custards?|crumbles?|sweets?|truffles?|fudges?|flans?|tiramisu|mousses?|cupcakes?|doughnuts?|donuts?|shortbreads?|macarons?|pavlova|trifles?|(?:apple|cherry|pumpkin|pecan|lemon|chocolate|banana|berry|blueberry|strawberry|peach|key lime|mince)\s+pie)\b/i],
-  ['Baking', /\b(bake|baking|baked|dough|pastry|croissant|cake|cookies?|cupcakes?|muffins?|scones?|brownies?|biscuits?|breads?|loaves|sourdough)\b/i],
+  ['Desserts', /\b(desserts?|cakes?|cookies?|biscuits?|brownies?|pudding|tarts?|cheesecakes?|ice creams?|sorbets?|custards?|crumbles?|truffles?|fudges?|flans?|tiramisu|mousses?|cupcakes?|doughnuts?|donuts?|shortbreads?|macarons?|pavlova|trifles?|(?:apple|cherry|pumpkin|pecan|lemon|chocolate|banana|berry|blueberry|strawberry|peach|key lime|mince)\s+pie)\b/i],
+  ['Baking', /\b(dough|pastry|croissant|cake|cookies?|cupcakes?|muffins?|scones?|brownies?|biscuits?|breads?|loaves|sourdough|pie crust|pizza dough)\b/i],
   ['Pasta', /\b(pasta|spaghetti|penne|rigatoni|lasagn|fettuccine|linguine|macaroni|gnocchi|ravioli|orzo|risotto|noodles?)\b/i],
   ['Seafood', /\b(fish|salmon|tuna|cod|shrimp|prawns?|shellfish|mussels?|clams?|oysters?|crab|lobster|squid|calamari|scallops?|anchov|sardine)\b/i],
   ['BBQ', /\b(bbq|barbecue|grill(?:ed|ing)?|smok(?:ed|er)|brisket|ribs|pulled pork|wings)\b/i],
@@ -646,9 +646,14 @@ const FOOD_TYPE_RULES = [
 ];
 
 function foodTypesFor(recipe) {
-  const text = `${recipe?.title || ''} ${recipe?.category || ''} ${recipe?.description || ''}`;
-  const types = FOOD_TYPE_RULES.filter(([, pattern]) => pattern.test(text)).map(([name]) => name);
-  return types.length ? types : ['Main dishes'];
+  const titleText = `${recipe?.title || ''} ${recipe?.category || ''}`;
+  // The title and the source category are the strongest clues. Use the description only when they give no type.
+  // This stops words like "sweet peppers" or "sweet iced tea" from naming a taco or a drink as a dessert.
+  const titleTypes = FOOD_TYPE_RULES.filter(([, pattern]) => pattern.test(titleText)).map(([name]) => name);
+  if (titleTypes.length) return titleTypes;
+  const fullText = `${titleText} ${recipe?.description || ''}`;
+  const textTypes = FOOD_TYPE_RULES.filter(([, pattern]) => pattern.test(fullText)).map(([name]) => name);
+  return textTypes.length ? textTypes : ['Main dishes'];
 }
 
 function publicMeta(item) {
@@ -1096,7 +1101,11 @@ export function listPublishedCookbooks() {
   return COOKBOOKS.map(publicMeta);
 }
 
-function publishedPage(cookbook, pool, { page = 0, type = '', seenUrls = null } = {}) {
+function publishedPage(
+  cookbook,
+  pool,
+  { page = 0, type = '', seenUrls = null, q = '', hideSaved = false, savedKeys = new Set() } = {}
+) {
   const typeCounts = new Map();
   for (const recipe of pool) {
     for (const name of foodTypesFor(recipe)) typeCounts.set(name, (typeCounts.get(name) || 0) + 1);
@@ -1106,7 +1115,18 @@ function publishedPage(cookbook, pool, { page = 0, type = '', seenUrls = null } 
   );
   const wantedType = String(type || '').trim();
   const activeType = foodTypes.some((item) => item.name === wantedType) ? wantedType : '';
-  const chosen = activeType ? pool.filter((recipe) => foodTypesFor(recipe).includes(activeType)) : pool;
+  let chosen = activeType ? pool.filter((recipe) => foodTypesFor(recipe).includes(activeType)) : pool;
+  const terms = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  if (terms.length) {
+    chosen = chosen.filter((recipe) => {
+      const haystack = `${recipe.title || ''} ${recipe.category || ''} ${recipe.description || ''} ${foodTypesFor(recipe).join(' ')}`.toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }
+  const savedSet = savedKeys instanceof Set ? savedKeys : new Set();
+  if (hideSaved && savedSet.size) {
+    chosen = chosen.filter((recipe) => !savedSet.has(publishedUrlKey(recipe.url)));
+  }
   const pageCount = Math.max(1, Math.ceil(chosen.length / PUBLISHED_PAGE_SIZE));
   const safePage = Math.min(Math.max(0, Math.floor(Number(page) || 0)), pageCount - 1);
   const start = safePage * PUBLISHED_PAGE_SIZE;

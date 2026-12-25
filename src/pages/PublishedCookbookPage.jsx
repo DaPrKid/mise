@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom';
 import {
   BookOpen,
@@ -53,12 +53,18 @@ export default function PublishedCookbookPage() {
   const [seenBusy, setSeenBusy] = useState(false);
   const [shelfBusy, setShelfBusy] = useState(false);
   const [foodType, setFoodType] = useState('');
-  const [typeBusy, setTypeBusy] = useState(false);
+  const [filterBusy, setFilterBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const filtersReadyRef = useRef(false);
+  const filterSeqRef = useRef(0);
 
   useEffect(() => {
     let active = true;
+    filterSeqRef.current += 1;
+    setFilterBusy(false);
     setState({ loading: true, error: '', cookbook: null });
+    setQuery('');
+    setHideSaved(false);
     setFoodType('');
     api
       .publishedCookbook(id)
@@ -90,14 +96,7 @@ export default function PublishedCookbookPage() {
     return map;
   }, [data.recipes]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return recipes.filter((recipe) => {
-      if (hideSaved && savedByUrl.has(urlKey(recipe.url))) return false;
-      if (!q) return true;
-      return `${recipe.title} ${recipe.category || ''} ${recipe.description || ''}`.toLowerCase().includes(q);
-    });
-  }, [recipes, query, hideSaved, savedByUrl]);
+  const filtered = recipes;
 
   const openPreview = async (recipe) => {
     setSelected(recipe);
@@ -268,19 +267,54 @@ export default function PublishedCookbookPage() {
     if (nextCookbook?.type !== undefined) setFoodType(nextCookbook.type || '');
   };
 
-  const handleTypeChange = async (value) => {
-    if (!cookbook || typeBusy || refreshing) return;
-    setFoodType(value);
-    setTypeBusy(true);
+  const loadFilteredCookbook = async ({ type = foodType, q = query, hide = hideSaved } = {}) => {
+    const seq = ++filterSeqRef.current;
+    setFilterBusy(true);
     try {
-      const response = await api.publishedCookbook(id, { page: 0, type: value });
+      const response = await api.publishedCookbook(id, {
+        page: 0,
+        type,
+        q: q.trim(),
+        hideSaved: hide
+      });
+      if (seq !== filterSeqRef.current) return false;
       applyCookbook(response.cookbook);
+      return true;
     } catch (error) {
-      setFoodType(cookbook.type || '');
-      notify(error.message || 'Could not filter this cookbook just now.', 'error');
+      if (seq === filterSeqRef.current) {
+        notify(error.message || 'Could not filter this cookbook just now.', 'error');
+      }
+      return false;
     } finally {
-      setTypeBusy(false);
+      if (seq === filterSeqRef.current) setFilterBusy(false);
     }
+  };
+
+  useEffect(() => {
+    if (!filtersReadyRef.current) {
+      filtersReadyRef.current = true;
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      loadFilteredCookbook({ q: query, hide: hideSaved });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [query, hideSaved]);
+
+  const handleTypeChange = async (value) => {
+    if (!cookbook || filterBusy || refreshing) return;
+    const previous = cookbook.type || '';
+    setFoodType(value);
+    const ok = await loadFilteredCookbook({ type: value });
+    if (!ok) setFoodType(previous);
+  };
+
+  const clearFilters = () => {
+    if (!cookbook || refreshing) return;
+    setQuery('');
+    setHideSaved(false);
+    setFoodType('');
+    loadFilteredCookbook({ type: '', q: '', hide: false });
   };
 
   const handleRefresh = async () => {
@@ -290,7 +324,12 @@ export default function PublishedCookbookPage() {
       const current = cookbook.page ?? 0;
       const count = cookbook.pageCount ?? 1;
       const nextPage = count > 1 ? (current + 1) % count : 0;
-      const response = await api.refreshPublishedCookbook(id, { page: nextPage, type: foodType });
+      const response = await api.refreshPublishedCookbook(id, {
+        page: nextPage,
+        type: foodType,
+        q: query.trim(),
+        hideSaved
+      });
       applyCookbook(response.cookbook);
       if (response.cookbook.stale) {
         notify('The source site did not answer. Showing the recipes saved on this server.');
@@ -378,8 +417,8 @@ export default function PublishedCookbookPage() {
           <div className="cookbook-hero-meta">
             <span>
               <BookOpen size={16} aria-hidden="true" />
-              {cookbook.totalRecipes ?? recipes.length} {(cookbook.totalRecipes ?? recipes.length) === 1 ? 'recipe' : 'recipes'}
-              {foodType ? ` in ${foodType}` : ''}
+              {cookbook.allRecipesCount ?? cookbook.totalRecipes ?? recipes.length}{' '}
+              {(cookbook.allRecipesCount ?? cookbook.totalRecipes ?? recipes.length) === 1 ? 'recipe' : 'recipes'}
             </span>
             <span>
               <Users size={16} aria-hidden="true" />
@@ -433,7 +472,7 @@ export default function PublishedCookbookPage() {
               type="button"
               className="btn btn-soft btn-lg"
               onClick={handleRefresh}
-              disabled={refreshing || typeBusy}
+              disabled={refreshing || filterBusy}
             >
               {refreshing ? (
                 <LoaderCircle size={17} className="spin" aria-hidden="true" />
@@ -475,7 +514,7 @@ export default function PublishedCookbookPage() {
               className="input select published-type-select"
               value={foodType}
               onChange={(event) => handleTypeChange(event.target.value)}
-              disabled={typeBusy || refreshing}
+              disabled={filterBusy || refreshing}
             >
               <option value="">All types of food</option>
               {cookbook.foodTypes.map((item) => (
@@ -485,10 +524,10 @@ export default function PublishedCookbookPage() {
               ))}
             </select>
           </label>
-          {typeBusy ? (
+          {filterBusy ? (
             <span className="published-filter-busy">
               <LoaderCircle size={14} className="spin" aria-hidden="true" />
-              Filtering…
+              Looking through all recipes…
             </span>
           ) : null}
         </div>
@@ -497,13 +536,18 @@ export default function PublishedCookbookPage() {
       <div className="results-bar published-bar">
         <p>
           <strong>{filtered.length}</strong> {filtered.length === 1 ? 'recipe' : 'recipes'}
-          {query.trim() || hideSaved ? ' after your filters' : ''} to look at
-          {cookbook.pageCount > 1 ? (
+          {query.trim() || hideSaved
+            ? filtered.length === 1
+              ? ' matches your search and filters'
+              : ' match your search and filters'
+            : foodType
+              ? ` of ${foodType} to look at`
+              : ' to look at'}
+          {cookbook.totalRecipes > filtered.length || cookbook.pageCount > 1 ? (
             <span className="published-page-info">
               {' '}
               · Page {cookbook.page + 1} of {cookbook.pageCount} ({cookbook.totalRecipes}{' '}
-              {cookbook.totalRecipes === 1 ? 'recipe' : 'recipes'}
-              {foodType ? ` in ${foodType}` : ''})
+              {cookbook.totalRecipes === 1 ? 'recipe' : 'recipes'} in all)
             </span>
           ) : null}
           . Nothing is saved until you choose it.
@@ -525,14 +569,14 @@ export default function PublishedCookbookPage() {
             />
             Not in my kitchen yet
           </label>
-          {recipes.length > 6 ? (
+          {(cookbook.allRecipesCount ?? recipes.length) > 6 ? (
             <label className="search-field compact published-search">
               <Search size={16} aria-hidden="true" />
-              <span className="sr-only">Search this cookbook</span>
+              <span className="sr-only">Search all recipes in this cookbook</span>
               <input
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search this cookbook…"
+                placeholder="Search all recipes in this cookbook…"
               />
             </label>
           ) : null}
@@ -562,15 +606,7 @@ export default function PublishedCookbookPage() {
           <p className="eyebrow">No matches</p>
           <h2>No recipes match that search.</h2>
           <p>Try another type of food, a different word, or clear the search and filters to see more recipes.</p>
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => {
-              setQuery('');
-              setHideSaved(false);
-              if (foodType) handleTypeChange('');
-            }}
-          >
+          <button type="button" className="btn btn-soft" onClick={clearFilters}>
             Clear search and filters
           </button>
         </div>
