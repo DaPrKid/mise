@@ -6344,6 +6344,69 @@
   margin: 14px 0 4px;
 }
 
+.published-quick-row {
+  margin: 4px 0 14px;
+}
+
+.published-quick-row .quick-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.published-quick-sort select {
+  min-width: 140px;
+}
+
+.published-plan-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 4px;
+}
+
+.published-plan-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.preview-servings {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.preview-servings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.preview-servings-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.recipes-pantry-panel {
+  margin: 0 0 18px;
+}
+
 @media (max-width: 720px) {
   .published-plan-fields {
     grid-template-columns: 1fr;

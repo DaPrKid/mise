@@ -11,6 +11,11 @@ import mainsOne from './simple-extra/mains-one.js';
 import mainsTwo from './simple-extra/mains-two.js';
 import proteins from './simple-extra/proteins.js';
 import everyday from './simple-extra/everyday.js';
+import thinBreakfastSoups from './simple-extra/thin-breakfast-soups.js';
+import thinSaladsBread from './simple-extra/thin-salads-bread.js';
+import thinDessertsBaking from './simple-extra/thin-desserts-baking.js';
+import thinSnacksDrinks from './simple-extra/thin-snacks-drinks.js';
+import thinLunchSides from './simple-extra/thin-lunch-sides.js';
 
 const SIMPLE_SOURCE_NAME = 'mise kitchen';
 const SIMPLE_SOURCE_URL = '';
@@ -73,7 +78,9 @@ function listItemFor(def) {
     description: def.description,
     types: [def.type],
     builtin: true,
-    costPerServing: costFor(def).perServing
+    costPerServing: costFor(def).perServing,
+    minutes: (Number(def.prepTime) || 0) + (Number(def.cookTime) || 0),
+    tags: Array.isArray(def.tags) ? def.tags.map((tag) => String(tag).trim().toLowerCase()) : []
   };
 }
 
@@ -402,7 +409,8 @@ const CORE_DEFINITIONS = [
     ],
     steps: [
       'Put the apples, bananas and oranges in a large bowl.',
-      'Drizzle the honey and lemon juice over the fruit. Toss gently and serve.'
+      'Drizzle the honey and lemon juice over the fruit.',
+      'Toss gently and serve.'
     ],
     equipment: ['Large bowl', 'Spoon'],
     tags: ['quick', 'vegetarian']
@@ -1021,7 +1029,12 @@ const EXTRA_DEFINITIONS = [
   ...mainsOne,
   ...mainsTwo,
   ...proteins,
-  ...everyday
+  ...everyday,
+  ...thinBreakfastSoups,
+  ...thinSaladsBread,
+  ...thinDessertsBaking,
+  ...thinSnacksDrinks,
+  ...thinLunchSides
 ];
 
 const DEFINITIONS = [...CORE_DEFINITIONS, ...EXTRA_DEFINITIONS];

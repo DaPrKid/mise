@@ -131,20 +131,38 @@ export const api = {
     request(`/api/recipes/${id}/save`, { method: 'POST', body: { cookbookId } }),
 
   publishedCookbooks: () => request('/api/published/cookbooks'),
-  publishedCookbook: (id, { page = 0, type = '', q = '', hideSaved = false } = {}) => {
+  publishedCookbook: (
+    id,
+    { page = 0, type = '', q = '', hideSaved = false, maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}
+  ) => {
     const params = new URLSearchParams();
     if (Number(page) > 0) params.set('page', String(page));
     if (type) params.set('type', type);
     if (q) params.set('q', q);
     if (hideSaved) params.set('hideSaved', '1');
+    if (Number(maxTime) > 0) params.set('maxTime', String(maxTime));
+    if (Number(maxCost) > 0) params.set('maxCost', String(maxCost));
+    if (diet) params.set('diet', diet);
+    if (onePan) params.set('onePan', '1');
+    if (sort) params.set('sort', sort);
     const query = params.toString();
     return request(`/api/published/cookbooks/${encodeURIComponent(id)}${query ? `?${query}` : ''}`);
   },
-  refreshPublishedCookbook: (id, { page = 0, type = '', q = '', hideSaved = false } = {}) =>
+  refreshPublishedCookbook: (
+    id,
+    { page = 0, type = '', q = '', hideSaved = false, maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}
+  ) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/refresh`, {
       method: 'POST',
-      body: { page, type, q, hideSaved }
+      body: { page, type, q, hideSaved, maxTime, maxCost, diet, onePan, sort }
     }),
+  pickPublishedRecipe: (id, { type = '', q = '' } = {}) => {
+    const params = new URLSearchParams();
+    if (type) params.set('type', type);
+    if (q) params.set('q', q);
+    const query = params.toString();
+    return request(`/api/published/cookbooks/${encodeURIComponent(id)}/pick${query ? `?${query}` : ''}`);
+  },
   publishedRecipe: (id, url) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/recipe`, { method: 'POST', body: { url } }),
   addPublishedToPlan: (id, url, { date, meal, servings }) =>
@@ -157,18 +175,41 @@ export const api = {
       method: 'POST',
       body: { url, servings }
     }),
-  planPublishedWeek: (id, { start = '', days = 5, meal = 'dinner', servings = '', type = '', q = '' } = {}) =>
+  planPublishedWeek: (
+    id,
+    {
+      start = '',
+      days = 5,
+      meal = 'dinner',
+      servings = '',
+      type = '',
+      q = '',
+      shuffle = false,
+      addToShopping = false,
+      maxTime = 0,
+      maxCost = 0,
+      diet = '',
+      onePan = false,
+      sort = ''
+    } = {}
+  ) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/plan-week`, {
       method: 'POST',
-      body: { start, days, meal, servings, type, q }
+      body: { start, days, meal, servings, type, q, shuffle, addToShopping, maxTime, maxCost, diet, onePan, sort }
     }),
-  publishedMake: (id, { type = '', q = '' } = {}) => {
+  publishedMake: (id, { type = '', q = '', maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}) => {
     const params = new URLSearchParams();
     if (type) params.set('type', type);
     if (q) params.set('q', q);
+    if (Number(maxTime) > 0) params.set('maxTime', String(maxTime));
+    if (Number(maxCost) > 0) params.set('maxCost', String(maxCost));
+    if (diet) params.set('diet', diet);
+    if (onePan) params.set('onePan', '1');
+    if (sort) params.set('sort', sort);
     const query = params.toString();
     return request(`/api/published/cookbooks/${encodeURIComponent(id)}/make${query ? `?${query}` : ''}`);
   },
+  pantryMake: () => request('/api/pantry/make'),
   savePublishedRecipe: (id, url, options = {}) =>
     request(`/api/published/cookbooks/${encodeURIComponent(id)}/save`, {
       method: 'POST',

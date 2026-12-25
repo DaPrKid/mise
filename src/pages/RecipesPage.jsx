@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router-dom';
-import { BookOpen, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, Check, LoaderCircle, Plus, Search, SlidersHorizontal, UtensilsCrossed, X } from 'lucide-react';
 import RecipeCard from '../components/RecipeCard.jsx';
+import { api } from '../api.js';
 import { CATEGORY_META, getAverageRating, totalTime } from '../lib/format.js';
 import { searchRecipes, suggestionsFor } from '../../shared/recipeSearch.js';
 import { loadSavedSearches, writeSavedSearches } from '../lib/savedSearches.js';
@@ -85,6 +86,27 @@ export default function RecipesPage() {
   const [saveOpen, setSaveOpen] = useState(false);
   const [saveName, setSaveName] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [pantryOpen, setPantryOpen] = useState(false);
+  const [pantry, setPantry] = useState({ loading: false, error: '', data: null });
+
+  const togglePantry = async () => {
+    if (pantryOpen) {
+      setPantryOpen(false);
+      return;
+    }
+    setPantryOpen(true);
+    setPantry((previous) => ({ ...previous, loading: true, error: '' }));
+    try {
+      const result = await api.pantryMake();
+      setPantry({ loading: false, error: '', data: result });
+    } catch (error) {
+      setPantry({
+        loading: false,
+        error: error.message || 'Could not match your pantry just now.',
+        data: null
+      });
+    }
+  };
 
   const effectiveSort = hasQuery
     ? sortParam === 'recent'
@@ -504,7 +526,96 @@ export default function RecipesPage() {
             Save this search
           </button>
         ) : null}
+        <button
+          type="button"
+          className={`quick-chip ${pantryOpen ? 'is-active' : ''}`}
+          aria-pressed={pantryOpen}
+          onClick={togglePantry}
+        >
+          {pantryOpen ? <Check size={13} aria-hidden="true" /> : <UtensilsCrossed size={13} aria-hidden="true" />}
+          {pantryOpen ? 'Showing pantry matches' : 'Cook with my pantry'}
+        </button>
       </div>
+
+      {pantryOpen ? (
+        <section className="published-pantry-panel recipes-pantry-panel" aria-label="Recipes from your pantry">
+          <div className="pantry-panel-head">
+            <div>
+              <p className="eyebrow">From your pantry</p>
+              <h2>What can I make?</h2>
+              <p className="published-pantry-note">
+                {pantry.data
+                  ? pantry.data.pantryCount === 0
+                    ? 'Your pantry is empty. Add the items you always have at home to see what you can cook.'
+                    : `You have ${pantry.data.pantryCount} ${pantry.data.pantryCount === 1 ? 'item' : 'items'} in your pantry. ${
+                        pantry.data.canMake > 0
+                          ? `${pantry.data.canMake} ${pantry.data.canMake === 1 ? 'recipe needs' : 'recipes need'} nothing more.`
+                          : 'Add a few staples to see more matches.'
+                      }`
+                  : 'Checking your pantry items against your recipes.'}
+              </p>
+            </div>
+            <Link to="/shopping" className="btn btn-soft btn-sm">
+              Edit pantry
+            </Link>
+          </div>
+          {pantry.loading ? (
+            <p className="side-empty community-shelf-note">
+              <LoaderCircle size={16} className="spin" aria-hidden="true" /> Looking through your recipes…
+            </p>
+          ) : pantry.error ? (
+            <p className="mini-empty">{pantry.error}</p>
+          ) : !pantry.data ? (
+            <p className="mini-empty">Could not check your pantry just now.</p>
+          ) : pantry.data.pantryCount === 0 ? (
+            <p className="mini-empty">
+              Add the items you always have at home on the Shopping page, then come back to see what you can cook.{' '}
+              <Link to="/shopping">Open shopping list</Link>
+            </p>
+          ) : pantry.data.total === 0 ? (
+            <p className="mini-empty">No recipe in your kitchen matches these pantry items yet.</p>
+          ) : (
+            <div className="published-pantry-list">
+              {pantry.data.results.map((item) => (
+                <article key={item.recipeId || item.url} className={`pantry-match ${item.canMake ? 'is-ready' : ''}`}>
+                  <span className="published-recipe-thumb">
+                    {item.image ? (
+                      <img src={item.image} alt="" loading="lazy" />
+                    ) : (
+                      <span className="published-thumb-letter" aria-hidden="true">
+                        {(item.title || '?').charAt(0)}
+                      </span>
+                    )}
+                  </span>
+                  <div className="pantry-match-body">
+                    <span className="published-recipe-kicker">
+                      {item.category}
+                      {item.costPerServing ? ` · about $${Number(item.costPerServing).toFixed(2)} a serving` : ''}
+                    </span>
+                    <h3>{item.title}</h3>
+                    <p className="pantry-match-have">
+                      You have {item.have} of {item.total} ingredients.
+                    </p>
+                    {item.canMake ? (
+                      <p className="pantry-match-ready">
+                        <Check size={14} aria-hidden="true" /> Ready to cook with what you have.
+                      </p>
+                    ) : (
+                      <p className="pantry-match-missing">
+                        Missing {item.missingCount}: {item.missing.join(', ')}
+                        {item.missingCount > item.missing.length ? '…' : ''}
+                      </p>
+                    )}
+                  </div>
+                  <Link to={`/recipes/${item.recipeId}`} className="btn btn-soft btn-sm">
+                    Open recipe
+                  </Link>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
 
       {saveOpen ? (
         <form className="save-search-form" onSubmit={handleSaveSearch}>

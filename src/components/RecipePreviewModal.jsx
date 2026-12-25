@@ -60,7 +60,7 @@ export default function RecipePreviewModal({
   const [planOpen, setPlanOpen] = useState(false);
   const [planDate, setPlanDate] = useState(() => localDateKey());
   const [planMeal, setPlanMeal] = useState('dinner');
-  const [planServings, setPlanServings] = useState(4);
+  const [servings, setServings] = useState(4);
 
   useEffect(() => {
     if (!open) {
@@ -77,13 +77,17 @@ export default function RecipePreviewModal({
     setPlanOpen(false);
     setPlanDate(localDateKey());
     setPlanMeal(['breakfast', 'lunch', 'dinner'].includes(recipe?.category) ? recipe.category : 'dinner');
-    setPlanServings(Number(recipe?.baseServings) || 4);
+    setServings(Number(recipe?.baseServings) || 4);
   }, [open, recipe?.title, recipe?.category, recipe?.baseServings]);
 
   const canPaste = Boolean(onUsePaste);
   const categoryMeta = recipe ? CATEGORY_META[recipe.category] : null;
   const minutes = recipe ? totalTime(recipe) : 0;
   const costPerServing = Number(recipe?.estimatedCost?.perServing) || 0;
+  const baseServings = Number(recipe?.baseServings) || 0;
+  const safeServings = Math.min(100, Math.max(1, Number(servings) || baseServings || 4));
+  const scale = baseServings > 0 ? safeServings / baseServings : 1;
+  const scaledCost = costPerServing > 0 ? costPerServing * safeServings : 0;
   const pasteBoxVisible = canPaste && (pasteOpen || (Boolean(error) && !recipe));
 
   const submitPaste = async () => {
@@ -175,16 +179,36 @@ export default function RecipePreviewModal({
                     {formatDuration(minutes)}
                   </span>
                 ) : null}
-                {recipe.baseServings ? (
-                  <span>
+                {baseServings > 0 ? (
+                  <span className="preview-servings">
                     <Users size={14} aria-hidden="true" />
-                    Serves {recipe.baseServings}
+                    Serves
+                    <button
+                      type="button"
+                      className="preview-servings-btn"
+                      onClick={() => setServings((value) => Math.max(1, safeServings - 1))}
+                      disabled={safeServings <= 1}
+                      aria-label="Fewer servings"
+                    >
+                      −
+                    </button>
+                    <strong aria-live="polite">{safeServings}</strong>
+                    <button
+                      type="button"
+                      className="preview-servings-btn"
+                      onClick={() => setServings((value) => Math.min(100, safeServings + 1))}
+                      disabled={safeServings >= 100}
+                      aria-label="More servings"
+                    >
+                      +
+                    </button>
                   </span>
                 ) : null}
                 {categoryMeta ? <span>{categoryMeta.label}</span> : null}
                 {costPerServing > 0 ? (
                   <span title="Rough supermarket estimate in US dollars">
-                    About ${costPerServing.toFixed(2)} a serving
+                    About ${costPerServing.toFixed(2)} a serving · ${scaledCost.toFixed(2)} for {safeServings}{' '}
+                    {safeServings === 1 ? 'serving' : 'servings'}
                   </span>
                 ) : null}
               </div>
@@ -194,10 +218,15 @@ export default function RecipePreviewModal({
               <h3>Ingredients</h3>
               <ul className="ingredient-list">
                 {(recipe.ingredients || []).map((ingredient, index) => {
+                  const rawAmount = ingredient.amount;
+                  const scaledAmount =
+                    rawAmount !== null && rawAmount !== undefined && rawAmount !== '' && Number.isFinite(Number(rawAmount))
+                      ? Math.round(Number(rawAmount) * scale * 100) / 100
+                      : rawAmount;
                   const shown =
                     units === 'metric'
-                      ? convertAmount(ingredient.amount, ingredient.unit, 'metric')
-                      : { amount: ingredient.amount, unit: ingredient.unit };
+                      ? convertAmount(scaledAmount, ingredient.unit, 'metric')
+                      : { amount: scaledAmount, unit: ingredient.unit };
                   const amount =
                     shown.amount !== null && shown.amount !== undefined && shown.amount !== ''
                       ? formatAmount(shown.amount)
@@ -258,7 +287,7 @@ export default function RecipePreviewModal({
                 <button
                   type="button"
                   className="btn btn-soft"
-                  onClick={onAddToShopping}
+                  onClick={() => onAddToShopping(safeServings)}
                   disabled={actionBusy === 'shop' || saving}
                 >
                   {actionBusy === 'shop' ? (
@@ -334,8 +363,8 @@ export default function RecipePreviewModal({
                       className="input"
                       min="1"
                       max="500"
-                      value={planServings}
-                      onChange={(event) => setPlanServings(event.target.value)}
+                      value={safeServings}
+                      onChange={(event) => setServings(event.target.value)}
                     />
                   </label>
                 </div>
@@ -352,7 +381,7 @@ export default function RecipePreviewModal({
                     type="button"
                     className="btn btn-primary"
                     onClick={() =>
-                      onAddToPlan({ date: planDate, meal: planMeal, servings: Number(planServings) || 1 })
+                      onAddToPlan({ date: planDate, meal: planMeal, servings: safeServings })
                     }
                     disabled={actionBusy === 'plan' || !planDate}
                   >

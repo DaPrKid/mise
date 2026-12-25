@@ -1147,9 +1147,70 @@ export function listPublishedCookbooks() {
   return COOKBOOKS.map(publicMeta);
 }
 
-// Applies the food-type filter and search words to a full recipe pool.
+// Total cooking time in minutes for a listed recipe. Built-in recipes carry it on the list item.
+function minutesFor(recipe) {
+  const listed = Number(recipe.minutes);
+  if (Number.isFinite(listed) && listed > 0) return listed;
+  const draft = recipe.draft;
+  if (draft) return (Number(draft.prepTime) || 0) + (Number(draft.cookTime) || 0);
+  return 0;
+}
+
+function costForRecipe(recipe) {
+  const listed = recipe.costPerServing;
+  if (listed !== null && listed !== undefined && listed !== '' && Number.isFinite(Number(listed))) return Number(listed);
+  const draft = recipe.draft;
+  if (draft?.estimatedCost) return Number(draft.estimatedCost.perServing) || 0;
+  return NaN;
+}
+
+function tagsForRecipe(recipe) {
+  const raw = Array.isArray(recipe.tags) ? recipe.tags : recipe.draft?.tags;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((tag) => String(tag || '').trim().toLowerCase().replace(/\s+/g, '-'));
+}
+
+// Quick filters and sort for Simple Recipes. They use the time, cost and tags on each list item.
+function quickFilterPool(chosen, { maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}) {
+  const timeLimit = Number(maxTime) > 0 ? Number(maxTime) : 0;
+  const costLimit = Number(maxCost) > 0 ? Number(maxCost) : 0;
+  const dietKey = String(diet || '').trim().toLowerCase();
+  const panOn = onePan === true || onePan === '1' || onePan === 'true';
+  let filtered = chosen;
+  if (timeLimit) filtered = filtered.filter((recipe) => minutesFor(recipe) > 0 && minutesFor(recipe) <= timeLimit);
+  if (costLimit) {
+    filtered = filtered.filter((recipe) => {
+      const cost = costForRecipe(recipe);
+      return Number.isFinite(cost) && cost <= costLimit;
+    });
+  }
+  if (dietKey) filtered = filtered.filter((recipe) => tagsForRecipe(recipe).includes(dietKey));
+  if (panOn) {
+    filtered = filtered.filter((recipe) => {
+      const tags = tagsForRecipe(recipe);
+      return tags.includes('one-pan') || tags.includes('one-pot');
+    });
+  }
+  const sortKey = ['fastest', 'cheapest'].includes(String(sort || '').trim()) ? String(sort).trim() : '';
+  if (sortKey === 'fastest') {
+    filtered = [...filtered].sort((a, b) => {
+      const ta = minutesFor(a) || Infinity;
+      const tb = minutesFor(b) || Infinity;
+      return ta - tb || a.title.localeCompare(b.title);
+    });
+  } else if (sortKey === 'cheapest') {
+    filtered = [...filtered].sort((a, b) => {
+      const ca = costForRecipe(a);
+      const cb = costForRecipe(b);
+      return (Number.isFinite(ca) ? ca : Infinity) - (Number.isFinite(cb) ? cb : Infinity) || a.title.localeCompare(b.title);
+    });
+  }
+  return { filtered, timeLimit, costLimit, dietKey, panOn, sortKey };
+}
+
+// Applies the food-type filter, search words, quick filters and sort to a full recipe pool.
 // The cookbook page and server tasks such as a planned week use the same rules.
-function matchingPool(pool, { type = '', q = '' } = {}) {
+function matchingPool(pool, { type = '', q = '', maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}) {
   const typeCounts = new Map();
   for (const recipe of pool) {
     for (const name of foodTypesFor(recipe)) typeCounts.set(name, (typeCounts.get(name) || 0) + 1);
@@ -1167,7 +1228,8 @@ function matchingPool(pool, { type = '', q = '' } = {}) {
       return terms.every((term) => haystack.includes(term));
     });
   }
-  return { chosen, activeType, foodTypes };
+  const quick = quickFilterPool(chosen, { maxTime, maxCost, diet, onePan, sort });
+  return { chosen: quick.filtered, activeType, foodTypes, quick: { ...quick, filtered: undefined } };
 }
 
 // Built-in recipes carry their full draft, so the cookbook works without a second request or a network.
@@ -1178,10 +1240,10 @@ function recipeWithDraft(cookbook, recipe) {
 }
 
 // The full filtered recipe pool for server tasks such as a planned week or pantry matches.
-export async function publishedPoolFor(id, { type = '', q = '' } = {}) {
+export async function publishedPoolFor(id, { type = '', q = '', maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}) {
   const cookbook = findCookbook(id);
   const pool = await recipesFor(cookbook);
-  return matchingPool(pool, { type, q }).chosen.map((recipe) => ({
+  return matchingPool(pool, { type, q, maxTime, maxCost, diet, onePan, sort }).chosen.map((recipe) => ({
     ...recipeWithDraft(cookbook, recipe),
     types: foodTypesFor(recipe),
     builtin: Boolean(recipe.builtin)
@@ -1191,9 +1253,9 @@ export async function publishedPoolFor(id, { type = '', q = '' } = {}) {
 function publishedPage(
   cookbook,
   pool,
-  { page = 0, type = '', seenUrls = null, q = '', hideSaved = false, savedKeys = new Set() } = {}
+  { page = 0, type = '', seenUrls = null, q = '', hideSaved = false, savedKeys = new Set(), maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}
 ) {
-  const { chosen: matched, activeType, foodTypes } = matchingPool(pool, { type, q });
+  const { chosen: matched, activeType, foodTypes, quick } = matchingPool(pool, { type, q, maxTime, maxCost, diet, onePan, sort });
   let chosen = matched;
   const savedSet = savedKeys instanceof Set ? savedKeys : new Set();
   if (hideSaved && savedSet.size) {
@@ -1220,6 +1282,13 @@ function publishedPage(
     pageSize: PUBLISHED_PAGE_SIZE,
     type: activeType,
     foodTypes,
+    quickFilters: {
+      maxTime: quick.timeLimit,
+      maxCost: quick.costLimit,
+      diet: quick.dietKey,
+      onePan: quick.panOn,
+      sort: quick.sortKey
+    },
     newCount: seen && seen.size ? pool.filter((recipe) => !seen.has(publishedUrlKey(recipe.url))).length : 0,
     updatedAt: info.updatedAt || '',
     stale: Boolean(info.stale)
@@ -1254,6 +1323,31 @@ export async function refreshPublishedCookbook(id, options = {}) {
   listInfo.delete(cookbook.id);
   const pool = await recipesFor(cookbook);
   return publishedPage(cookbook, pool, options);
+}
+
+// Picks one Simple recipe for a quick dinner idea. It uses Dinner and Main dishes unless a type is given.
+export async function pickPublishedRecipe(id, { type = '', q = '' } = {}) {
+  const cookbook = findCookbook(id);
+  if (cookbook.kind !== 'simple') {
+    throw new PublishedError('Tonight picks work with Simple Recipes only.', 400);
+  }
+  const recipes = await recipesFor(cookbook);
+  const terms = String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 6);
+  const wantedType = String(type || '').trim();
+  let pool = recipes.filter((recipe) => {
+    if (wantedType) return foodTypesFor(recipe).includes(wantedType);
+    const types = foodTypesFor(recipe);
+    return types.includes('Dinner') || types.includes('Main dishes');
+  });
+  if (terms.length) {
+    pool = pool.filter((recipe) => {
+      const haystack = `${recipe.title || ''} ${recipe.description || ''} ${foodTypesFor(recipe).join(' ')}`.toLowerCase();
+      return terms.every((term) => haystack.includes(term));
+    });
+  }
+  if (!pool.length) throw new PublishedError('No recipe matches that filter. Clear the filter and try again.', 422);
+  const pick = pool[Math.floor(Math.random() * pool.length)];
+  return { recipe: { ...recipeWithDraft(cookbook, pick), types: foodTypesFor(pick) } };
 }
 
 // Reads one recipe from a published cookbook. Only links that are on the cookbook's own list are allowed.

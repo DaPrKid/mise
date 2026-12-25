@@ -38,6 +38,7 @@ import {
   refreshPublishedCookbook,
   getPublishedRecipe,
   publishedPoolFor,
+  pickPublishedRecipe,
   publishedHealthSnapshot,
   summarizeFollows,
   searchPublishedCookbooks,
@@ -1062,14 +1063,18 @@ app.get(
   })
 );
 
-async function publishedDetailFor(req, id, { page = 0, type = '', q = '', hideSaved = false, refresh = false } = {}) {
+async function publishedDetailFor(
+  req,
+  id,
+  { page = 0, type = '', q = '', hideSaved = false, refresh = false, maxTime = 0, maxCost = 0, diet = '', onePan = false, sort = '' } = {}
+) {
   const kitchen = req.kitchen;
   const favorite = (kitchen.favoriteCookbooks || []).find((item) => item.id === String(id || '').trim()) || null;
   const seenUrls = favorite?.knownUrls || null;
   const savedKeys = new Set(
     kitchen.recipes.map((recipe) => publishedUrlKey(recipe.sourceUrl)).filter(Boolean)
   );
-  const options = { page, type, q, hideSaved, seenUrls, savedKeys };
+  const options = { page, type, q, hideSaved, seenUrls, savedKeys, maxTime, maxCost, diet, onePan, sort };
   const cookbook = refresh
     ? await refreshPublishedCookbook(id, options)
     : await getPublishedCookbook(id, options);
@@ -1089,7 +1094,12 @@ app.get(
       page: req.query.page,
       type: req.query.type,
       q: cleanString(req.query.q, 120),
-      hideSaved: req.query.hideSaved === '1' || req.query.hideSaved === 'true'
+      hideSaved: req.query.hideSaved === '1' || req.query.hideSaved === 'true',
+      maxTime: Number(req.query.maxTime) || 0,
+      maxCost: Number(req.query.maxCost) || 0,
+      diet: cleanString(req.query.diet, 40).toLowerCase(),
+      onePan: req.query.onePan === '1' || req.query.onePan === 'true',
+      sort: cleanString(req.query.sort, 20)
     });
     res.json({ cookbook });
   })
@@ -1104,6 +1114,11 @@ app.post(
       type: req.body?.type || '',
       q: cleanString(req.body?.q, 120),
       hideSaved: req.body?.hideSaved === true || req.body?.hideSaved === '1' || req.body?.hideSaved === 'true',
+      maxTime: Number(req.body?.maxTime) || 0,
+      maxCost: Number(req.body?.maxCost) || 0,
+      diet: cleanString(req.body?.diet, 40).toLowerCase(),
+      onePan: req.body?.onePan === true || req.body?.onePan === '1' || req.body?.onePan === 'true',
+      sort: cleanString(req.body?.sort, 20),
       refresh: true
     });
     res.json({ cookbook });
@@ -1248,6 +1263,19 @@ app.post('/api/published/cookbooks/:id/recipe', asyncRoute(async (req, res) => {
   const reader = { mode: req.kitchen.settings?.reader || 'auto', url: req.kitchen.settings?.readerUrl || '' };
   res.json(await getPublishedRecipe(req.params.id, req.body?.url, { reader }));
 }));
+
+// Gives one random Simple recipe for tonight. Dinner and Main dishes come first.
+app.get(
+  '/api/published/cookbooks/:id/pick',
+  asyncRoute(async (req, res) => {
+    res.json(
+      await pickPublishedRecipe(req.params.id, {
+        type: cleanString(req.query.type, 60),
+        q: cleanString(req.query.q, 120)
+      })
+    );
+  })
+);
 
 // Saves a published web recipe as your own copy. The copy can be edited, planned and cooked like any recipe.
 // A pasted recipe text can stand in when the source page blocks automatic reading.
@@ -1397,18 +1425,32 @@ app.post(
     const start = isValidDateKey(startRaw) ? startRaw : new Date().toISOString().slice(0, 10);
     const type = cleanString(req.body?.type, 60);
     const q = cleanString(req.body?.q, 120);
-    const pool = await publishedPoolFor(id, { type, q });
+    const shuffle = req.body?.shuffle === true || req.body?.shuffle === '1' || req.body?.shuffle === 'true';
+    const addToShopping = req.body?.addToShopping === true || req.body?.addToShopping === '1' || req.body?.addToShopping === 'true';
+    const pool = await publishedPoolFor(id, {
+      type,
+      q,
+      maxTime: Number(req.body?.maxTime) || 0,
+      maxCost: Number(req.body?.maxCost) || 0,
+      diet: cleanString(req.body?.diet, 40).toLowerCase(),
+      onePan: req.body?.onePan === true || req.body?.onePan === '1' || req.body?.onePan === 'true',
+      sort: cleanString(req.body?.sort, 20)
+    });
     if (!pool.length) {
       throw new ApiError(422, 'No recipes match that filter. Clear the filter and try again.');
     }
     const suitable = pool.filter((recipe) => recipe.draft?.category === meal);
     const ordered = [...suitable, ...pool.filter((recipe) => !suitable.includes(recipe))];
     const days = Math.min(wantedDays, ordered.length);
-    const startIndex = Math.floor(Date.now() / 86400000) % ordered.length;
+    const startIndex = shuffle
+      ? Math.floor(Math.random() * ordered.length)
+      : Math.floor(Date.now() / 86400000) % ordered.length;
     const reader = { mode: kitchen.settings?.reader || 'auto', url: kitchen.settings?.readerUrl || '' };
     const planned = [];
     let skipped = 0;
     let savedCount = 0;
+    let estimatedCost = 0;
+    let costKnown = 0;
     for (let i = 0; i < days; i += 1) {
       const date = shiftDateKey(start, i);
       const pick = ordered[(startIndex + i) % ordered.length];
@@ -1423,7 +1465,24 @@ app.post(
       }
       const entry = newMealEntry(recipe, date, meal, req.body?.servings);
       kitchen.mealPlan.push(entry);
+      const perServing = Number(recipe.estimatedCost?.perServing) || 0;
+      if (perServing > 0) {
+        estimatedCost = roundAmount(estimatedCost + perServing * entry.servings, 2);
+        costKnown += 1;
+      }
       planned.push({ date, title: recipe.title, recipeId: recipe.id, entryId: entry.id });
+    }
+    let shoppingAddedLines = 0;
+    let shoppingNewItems = 0;
+    if (addToShopping) {
+      for (const item of planned) {
+        const recipe = kitchen.recipes.find((entry) => entry.id === item.recipeId);
+        const planEntry = kitchen.mealPlan.find((entry) => entry.id === item.entryId);
+        if (!recipe || !planEntry || !Array.isArray(recipe.ingredients)) continue;
+        const result = addRecipeToShopping(kitchen, recipe, planEntry.servings);
+        shoppingAddedLines += result.addedLines;
+        shoppingNewItems += result.newItems;
+      }
     }
     saveStore();
     res.status(201).json({
@@ -1434,6 +1493,10 @@ app.post(
       planned,
       skipped,
       savedCount,
+      estimatedCost: costKnown ? roundAmount(estimatedCost, 2) : null,
+      costKnown,
+      shoppingAddedLines,
+      shoppingNewItems,
       mealPlan: kitchen.mealPlan
     });
   })
@@ -1460,6 +1523,50 @@ function ingredientInPantry(ingredientName, pantryItems) {
   });
 }
 
+// Matches one list of full recipes against the pantry. Each entry needs a full draft with ingredients.
+function pantryMatchResults(entries, pantry) {
+  const results = [];
+  for (const item of entries) {
+    const draft = item.draft;
+    if (!draft) continue;
+    const ingredients = draft.ingredients || [];
+    const missing = [];
+    let have = 0;
+    for (const ingredient of ingredients) {
+      if (ingredientInPantry(ingredient.name, pantry)) have += 1;
+      else missing.push(ingredient.name + (ingredient.note ? ` (${ingredient.note})` : ''));
+    }
+    results.push({
+      title: item.title,
+      url: item.url || '',
+      recipeId: item.recipeId || null,
+      image: item.image || draft.image || '',
+      category: item.category || '',
+      description: item.description || '',
+      types: item.types || [],
+      builtin: Boolean(item.builtin),
+      costPerServing: item.costPerServing ?? draft.estimatedCost?.perServing ?? null,
+      total: ingredients.length,
+      have,
+      missingCount: missing.length,
+      missing: missing.slice(0, 8),
+      canMake: missing.length === 0,
+      draft
+    });
+  }
+  results.sort((a, b) => a.missingCount - b.missingCount || b.have - a.have || a.title.localeCompare(b.title));
+  return results;
+}
+
+function kitchenPantry(kitchen) {
+  return (kitchen.pantry || [])
+    .filter((item) => item && item.name)
+    .map((item) => ({ id: item.id, name: item.name, tokens: pantryTokens(item.name) }));
+}
+
+// "Cook with my pantry" for one published cookbook.
+// Simple Recipes use their full ingredients from the cookbook.
+// Other cookbooks check the recipes from it that are already saved in your kitchen.
 app.get(
   '/api/published/cookbooks/:id/make',
   asyncRoute(async (req, res) => {
@@ -1467,51 +1574,79 @@ app.get(
     const id = String(req.params.id || '').trim();
     const pool = await publishedPoolFor(id, {
       type: cleanString(req.query.type, 60),
-      q: cleanString(req.query.q, 120)
+      q: cleanString(req.query.q, 120),
+      maxTime: Number(req.query.maxTime) || 0,
+      maxCost: Number(req.query.maxCost) || 0,
+      diet: cleanString(req.query.diet, 40).toLowerCase(),
+      onePan: req.query.onePan === '1' || req.query.onePan === 'true',
+      sort: cleanString(req.query.sort, 20)
     });
-    const pantry = (kitchen.pantry || [])
-      .filter((item) => item && item.name)
-      .map((item) => ({ id: item.id, name: item.name, tokens: pantryTokens(item.name) }));
-    const results = [];
-    for (const item of pool) {
-      const draft = item.draft;
-      if (!draft) continue;
-      const ingredients = draft.ingredients || [];
-      const missing = [];
-      let have = 0;
-      for (const ingredient of ingredients) {
-        if (ingredientInPantry(ingredient.name, pantry)) have += 1;
-        else missing.push(ingredient.name + (ingredient.note ? ` (${ingredient.note})` : ''));
-      }
-      results.push({
-        title: item.title,
-        url: item.url,
-        image: item.image || draft.image || '',
-        category: item.category || '',
-        description: item.description || '',
-        types: item.types || [],
-        builtin: Boolean(item.builtin),
-        costPerServing: item.costPerServing ?? draft.estimatedCost?.perServing ?? null,
-        total: ingredients.length,
-        have,
-        missingCount: missing.length,
-        missing: missing.slice(0, 8),
-        canMake: missing.length === 0,
-        draft
+    const pantry = kitchenPantry(kitchen);
+    const meta = listPublishedCookbooks().find((item) => item.id === id);
+    const builtin = Boolean(meta?.builtin);
+    if (builtin) {
+      const results = pantryMatchResults(pool.filter((item) => item.draft), pantry);
+      return res.json({
+        pantryCount: pantry.length,
+        total: results.length,
+        canMake: results.filter((item) => item.canMake).length,
+        results
       });
     }
-    if (pool.length && !results.length) {
-      throw new ApiError(400, 'Pantry matches work with Simple Recipes. Other cookbooks read their full recipes one at a time.');
-    }
-    results.sort((a, b) => a.missingCount - b.missingCount || b.have - a.have || a.title.localeCompare(b.title));
+    const keys = new Set(pool.map((item) => publishedUrlKey(item.url)));
+    const saved = kitchen.recipes.filter((recipe) => recipe.sourceUrl && keys.has(publishedUrlKey(recipe.sourceUrl)));
+    const entries = saved.map((recipe) => ({
+      title: recipe.title,
+      url: recipe.sourceUrl,
+      recipeId: recipe.id,
+      image: recipe.image || '',
+      category: recipe.category || '',
+      description: recipe.description || '',
+      types: [],
+      builtin: false,
+      costPerServing: recipe.estimatedCost?.perServing ?? null,
+      draft: recipe
+    }));
+    const results = pantryMatchResults(entries, pantry);
     res.json({
       pantryCount: pantry.length,
+      savedOnly: true,
+      savedCount: saved.length,
       total: results.length,
       canMake: results.filter((item) => item.canMake).length,
       results
     });
   })
 );
+
+// "Cook with my pantry" for every recipe in your own kitchen, cooked or saved from any cookbook.
+app.get('/api/pantry/make', (req, res) => {
+  const kitchen = req.kitchen;
+  const pantry = kitchenPantry(kitchen);
+  const visible = visibleRecipesMap(getDb(), req.user.id, kitchen);
+  const entries = [...visible.values()]
+    .filter((recipe) => Array.isArray(recipe.ingredients) && recipe.ingredients.length)
+    .map((recipe) => ({
+      title: recipe.title,
+      url: `/recipes/${recipe.id}`,
+      recipeId: recipe.id,
+      image: recipe.image || '',
+      category: recipe.category || '',
+      description: recipe.description || '',
+      costPerServing: recipe.estimatedCost?.perServing ?? null,
+      draft: recipe
+    }));
+  const results = pantryMatchResults(entries, pantry);
+  res.json({
+    pantryCount: pantry.length,
+    total: results.length,
+    canMake: results.filter((item) => item.canMake).length,
+    results: results.map((item) => {
+      const { draft, ...rest } = item;
+      return rest;
+    })
+  });
+});
 
 /* -------------------------------- Discover -------------------------------- */
 
