@@ -21,6 +21,7 @@ import {
   Users
 } from 'lucide-react';
 import Modal from '../components/Modal.jsx';
+import StoreSettingsCard from '../components/StoreSettingsCard.jsx';
 import { api } from '../api.js';
 import { copyText } from '../lib/format.js';
 import { dateKey, formatCookedDate } from '../lib/dates.js';
@@ -781,6 +782,8 @@ export default function SettingsPage() {
             This changes recipe pages, cooking mode and your shopping list. Counts like cloves, cans and slices stay the same.
           </p>
         </section>
+
+        <StoreSettingsCard />
 
         <section className="settings-card reader-card">
           <div className="settings-card-head">

@@ -4,9 +4,12 @@ import {
   BookOpen,
   Check,
   CheckCheck,
+  Combine,
   Copy,
+  LoaderCircle,
   Package,
   Plus,
+  RefreshCw,
   Share2,
   ShoppingBasket,
   Store,
@@ -18,6 +21,13 @@ import { copyText, formatFactor, formatPrice } from '../lib/format.js';
 import { formatConvertedQuantity } from '../lib/convert.js';
 import { groupByAisle } from '../lib/aisle.js';
 import { isPantryItem, normalizePantryName, pantryKeySet } from '../lib/pantry.js';
+
+const normalizeItemName = (name) =>
+  String(name || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 
 function ShoppingRow({ item, onToggle, onRemove, onPrice, busy, units }) {
   const [editing, setEditing] = useState(false);
@@ -69,6 +79,12 @@ function ShoppingRow({ item, onToggle, onRemove, onPrice, busy, units }) {
           <span className="shop-name">{item.name}</span>
         </p>
         {sourceText ? <span className="shop-source">{sourceText}</span> : null}
+        {item.product ? (
+          <span className="shop-product">
+            {item.product.storeName || 'Store'} pick ·{' '}
+            {[item.product.brand, item.product.name, item.product.size].filter(Boolean).join(' ')}
+          </span>
+        ) : null}
       </div>
       {editing ? (
         <input
@@ -131,6 +147,19 @@ export default function ShoppingPage() {
   const openTotal = openItems.reduce((sum, item) => sum + priceOf(item), 0);
   const doneTotal = doneItems.reduce((sum, item) => sum + priceOf(item), 0);
   const unpricedOpen = openItems.filter((item) => item.price === null || item.price === undefined).length;
+  const stores = data.settings?.stores || [];
+  const activeStore = stores.find((store) => store.id === data.settings?.activeStoreId) || null;
+  const duplicateCount = useMemo(() => {
+    const counts = new Map();
+    for (const item of openItems) {
+      const key = normalizeItemName(item.name);
+      if (!key) continue;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    let extras = 0;
+    for (const count of counts.values()) if (count > 1) extras += count - 1;
+    return extras;
+  }, [openItems]);
 
   const [manual, setManual] = useState({ name: '', amount: '', unit: '', price: '' });
   const [manualError, setManualError] = useState('');
@@ -143,6 +172,8 @@ export default function ShoppingPage() {
   const [pantryName, setPantryName] = useState('');
   const [pantryError, setPantryError] = useState('');
   const [pantryBusy, setPantryBusy] = useState(false);
+  const [combining, setCombining] = useState(false);
+  const [pricingBusy, setPricingBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
   const recipeSources = useMemo(() => {
@@ -271,6 +302,48 @@ export default function ShoppingPage() {
     }
   };
 
+  const handleCombine = async () => {
+    if (combining) return;
+    setCombining(true);
+    try {
+      const result = await api.combineShopping();
+      await refresh();
+      if (result.removed > 0) {
+        notify(
+          `Combined ${result.removed} ${result.removed === 1 ? 'item' : 'items'} into ${result.mergedGroups} ${result.mergedGroups === 1 ? 'line' : 'lines'} with the new total.`
+        );
+      } else {
+        notify('No items could be combined. Items combine when they have the same name and units that convert.', 'error');
+      }
+    } catch (error) {
+      notify(error.message || 'Could not combine the items.', 'error');
+    } finally {
+      setCombining(false);
+    }
+  };
+
+  const handleUpdatePrices = async () => {
+    if (pricingBusy) return;
+    setPricingBusy(true);
+    try {
+      const result = await api.refreshShoppingPrices();
+      await refresh();
+      if (result.updated > 0) {
+        notify(`Updated prices for ${result.updated} ${result.updated === 1 ? 'item' : 'items'} from ${result.store.name}.`);
+      } else if (result.matched > 0) {
+        notify(`Prices from ${result.store.name} are already up to date.`);
+      } else if (result.liveError) {
+        notify(result.liveError, 'error');
+      } else {
+        notify(`No prices found at ${result.store.name} for this list. Pick products for the store first.`, 'error');
+      }
+    } catch (error) {
+      notify(error.message || 'Could not get store prices.', 'error');
+    } finally {
+      setPricingBusy(false);
+    }
+  };
+
   const handleClearChecked = async () => {
     if (clearing) return;
     setClearing(true);
@@ -368,6 +441,12 @@ export default function ShoppingPage() {
           <p className="lede">{lede}</p>
         </div>
         <div className="shopping-head-actions">
+          {duplicateCount > 0 ? (
+            <button type="button" className="btn btn-soft btn-lg" onClick={handleCombine} disabled={combining}>
+              <Combine size={18} aria-hidden="true" />
+              {combining ? 'Combining…' : `Combine same items (${duplicateCount})`}
+            </button>
+          ) : null}
           <button
             type="button"
             className={`btn btn-soft btn-lg ${storeMode ? 'is-active' : ''}`}
@@ -405,6 +484,33 @@ export default function ShoppingPage() {
           </div>
         </div>
       ) : null}
+
+      <div className="shop-store-bar">
+        <span className="shop-store-info">
+          <Store size={16} aria-hidden="true" />
+          {activeStore ? (
+            <span>
+              Prices from <strong>{activeStore.name}</strong>
+              {activeStore.zipCode ? ` · ZIP ${activeStore.zipCode}` : ''} · {activeStore.productCount || 0}{' '}
+              {(activeStore.productCount || 0) === 1 ? 'product' : 'products'}
+            </span>
+          ) : (
+            <span>
+              No store picked yet. <Link to="/settings">Choose a store in Settings</Link> to show store prices here.
+            </span>
+          )}
+        </span>
+        {activeStore ? (
+          <button type="button" className="btn btn-soft btn-sm" onClick={handleUpdatePrices} disabled={pricingBusy || !openItems.length}>
+            {pricingBusy ? (
+              <LoaderCircle size={15} className="spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw size={15} aria-hidden="true" />
+            )}
+            {pricingBusy ? 'Checking prices…' : 'Update prices'}
+          </button>
+        ) : null}
+      </div>
 
       <div className="shopping-layout">
         <section className="shopping-main">

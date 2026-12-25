@@ -14,10 +14,18 @@ import {
   normalizeFavoriteSite,
   normalizeFavoriteCookbook,
   normalizeSettings,
+  normalizeStoreProduct,
   initialKitchen
 } from './store.js';
 import { catalogRecipes, catalogCollections, cloneCatalogRecipe, DEFAULT_IMAGES } from './seed.js';
-import { canonicalUnit, classifyCategory } from './parsers.js';
+import { canonicalUnit, classifyCategory, convertUnitAmount, unitScale } from './parsers.js';
+import {
+  krogerConfigured,
+  searchKrogerLocations,
+  searchKrogerProducts,
+  matchCatalogProduct,
+  productWords
+} from './storePrices.js';
 import {
   RECIPE_CATEGORIES,
   CATEGORY_LABELS,
@@ -139,7 +147,17 @@ function checkPassword(password) {
 
 function publicRecipe(recipe) {
   const { userRating, shareToken, catalogId, notes, history, cookCount, lastCookedAt, ...rest } = recipe;
-  return rest;
+  return { ...rest, ingredients: withoutIngredientProducts(rest.ingredients) };
+}
+
+// Store picks and their prices stay with the owner, so shared links leave them out.
+function withoutIngredientProducts(ingredients) {
+  if (!Array.isArray(ingredients)) return ingredients;
+  return ingredients.map((ingredient) => {
+    if (!ingredient || typeof ingredient !== 'object') return ingredient;
+    const { product, ...rest } = ingredient;
+    return rest;
+  });
 }
 
 function collectShareTokens(db, excludeUserId = null) {
@@ -254,7 +272,12 @@ function cleanupRecipeReferences(db, recipeId) {
 
 function sharedRecipeForViewer(recipe, ownerName) {
   const { shareToken, notes, history, userRating, cookCount, lastCookedAt, ...rest } = recipe;
-  return { ...rest, readOnly: true, sharedBy: ownerName };
+  return {
+    ...rest,
+    ingredients: withoutIngredientProducts(rest.ingredients),
+    readOnly: true,
+    sharedBy: ownerName
+  };
 }
 
 // Rough cost estimate in US dollars from a built-in recipe draft. Optional on other recipes.
@@ -264,6 +287,142 @@ function cleanEstimatedCost(value) {
   const perServing = Number(value.perServing);
   if (!Number.isFinite(total) || total < 0 || !Number.isFinite(perServing) || perServing < 0) return null;
   return { currency: 'USD', total: roundAmount(total, 2), perServing: roundAmount(perServing, 2) };
+}
+
+const ZIP_CODE_PATTERN = /^\d{5}(-\d{4})?$/;
+
+function cleanZip(value) {
+  const zip = cleanString(value, 10);
+  if (!zip) return '';
+  if (!ZIP_CODE_PATTERN.test(zip)) throw new ApiError(400, 'Enter a 5-digit ZIP code, like 45140.');
+  return zip.slice(0, 5);
+}
+
+// The store product an ingredient points to. It tells the shopper exactly what to buy.
+function cleanIngredientProduct(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const storeId = cleanString(raw.storeId, 90);
+  const name = cleanString(raw.name, 140);
+  if (!storeId || !name) return null;
+  let price = null;
+  if (raw.price !== '' && raw.price !== null && raw.price !== undefined) {
+    const n = Number(raw.price);
+    if (Number.isFinite(n) && n >= 0) price = roundAmount(n, 2);
+  }
+  return {
+    storeId,
+    storeName: cleanString(raw.storeName, 80),
+    productId: cleanString(raw.productId, 90),
+    name,
+    brand: cleanString(raw.brand, 60),
+    size: cleanString(raw.size, 40),
+    price
+  };
+}
+
+function publicStore(store) {
+  return {
+    id: store.id,
+    name: store.name,
+    chain: store.chain || '',
+    zipCode: store.zipCode || '',
+    locationId: store.locationId || '',
+    address: store.address || '',
+    productCount: Array.isArray(store.products) ? store.products.length : 0
+  };
+}
+
+// Settings as the browser sees them: store catalogs stay on the server.
+function clientSettings(settings) {
+  const current = normalizeSettings(settings);
+  return { ...current, stores: current.stores.map(publicStore) };
+}
+
+function productPrice(product) {
+  if (!product) return null;
+  const n = Number(product.price);
+  return Number.isFinite(n) && n >= 0 ? roundAmount(n, 2) : null;
+}
+
+function storeProductRef(store, product) {
+  if (!store || !product) return null;
+  return {
+    storeId: store.id,
+    storeName: store.name,
+    productId: String(product.productId || product.id || ''),
+    name: product.name,
+    brand: product.brand || '',
+    size: product.size || '',
+    price: productPrice(product)
+  };
+}
+
+function activeStoreFor(kitchen) {
+  const settings = kitchen.settings || {};
+  return (settings.stores || []).find((store) => store.id === settings.activeStoreId) || null;
+}
+
+function findProductFor(kitchen, name) {
+  const store = activeStoreFor(kitchen);
+  if (!store) return null;
+  const product = matchCatalogProduct(name, store.products || []);
+  return product ? { store, product } : null;
+}
+
+// The linked store product first. Otherwise the best name match in the active store.
+function refForIngredient(kitchen, ingredient) {
+  const linked = cleanIngredientProduct(ingredient.product);
+  if (linked) {
+    const store = (kitchen.settings?.stores || []).find((entry) => entry.id === linked.storeId) || {
+      id: linked.storeId,
+      name: linked.storeName || 'Store',
+      products: []
+    };
+    const product = (store.products || []).find(
+      (entry) => entry.id === linked.productId || (entry.productId && entry.productId === linked.productId)
+    );
+    if (product) return { store, product };
+    // The product left the store catalog. Keep the link the recipe saved.
+    return {
+      store,
+      product: { id: linked.productId, productId: linked.productId, name: linked.name, brand: linked.brand, size: linked.size, price: linked.price }
+    };
+  }
+  return findProductFor(kitchen, ingredient.name);
+}
+
+function mergeCatalogProducts(store, products) {
+  store.products = Array.isArray(store.products) ? store.products : [];
+  let added = 0;
+  for (const raw of products) {
+    const incoming = normalizeStoreProduct(raw);
+    if (!incoming) continue;
+    const index = store.products.findIndex(
+      (entry) => entry.id === incoming.id || (incoming.productId && entry.productId === incoming.productId)
+    );
+    if (index >= 0) store.products[index] = { ...store.products[index], ...incoming };
+    else {
+      store.products.unshift(incoming);
+      added += 1;
+    }
+  }
+  if (store.products.length > 500) {
+    store.products = [...store.products]
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))
+      .slice(0, 500);
+  }
+  return added;
+}
+
+function filterCatalogProducts(products, query) {
+  const words = productWords(query);
+  if (!words.length) return products.slice(0, 40);
+  return products
+    .filter((product) => {
+      const have = productWords(product.name);
+      return words.every((word) => have.some((other) => other === word || other.startsWith(word)));
+    })
+    .slice(0, 40);
 }
 
 function sanitizeRecipePayload(body, existing = null) {
@@ -285,12 +444,15 @@ function sanitizeRecipePayload(body, existing = null) {
         if (!Number.isFinite(amount) || amount <= 0) amount = null;
         else amount = roundAmount(amount, 3);
       }
-      return {
+      const cleaned = {
         amount,
         unit: cleanString(item?.unit, 24).toLowerCase(),
         name,
         note: cleanString(item?.note, 160)
       };
+      const product = cleanIngredientProduct(item?.product);
+      if (product) cleaned.product = product;
+      return cleaned;
     })
     .filter((item) => item.name);
   if (!ingredients.length) throw new ApiError(400, 'Add at least one ingredient.');
@@ -595,7 +757,8 @@ function stateFor(req) {
     // Seen page lists stay on the server; the browser only needs the site name and visit dates.
     favoriteSites: (kitchen.favoriteSites || []).map(({ site, addedAt, lastVisitAt }) => ({ site, addedAt, lastVisitAt })),
     favoriteCookbooks: (kitchen.favoriteCookbooks || []).map(({ id, addedAt, lastVisitAt }) => ({ id, addedAt, lastVisitAt })),
-    settings: kitchen.settings
+    settings: clientSettings(kitchen.settings),
+    storeProvider: { configured: krogerConfigured(), name: 'Kroger' }
   };
 }
 
@@ -1822,6 +1985,9 @@ function addRecipeToShopping(kitchen, recipe, servings) {
     if (!normalized) continue;
     const canonical = canonicalUnit(ingredient.unit);
     const scaled = ingredient.amount === null ? null : roundAmount(ingredient.amount * factor, 2);
+    const match = refForIngredient(kitchen, ingredient);
+    const product = match ? storeProductRef(match.store, match.product) : null;
+    const price = productPrice(match?.product);
     let item = findShoppingMatch(kitchen, ingredient.name, canonical);
     if (!item) {
       item = {
@@ -1829,10 +1995,12 @@ function addRecipeToShopping(kitchen, recipe, servings) {
         name: ingredient.name,
         amount: scaled,
         unit: canonical,
+        price,
         checked: false,
         sources: [{ recipeId: recipe.id, title: recipe.title, multiplier: factor }],
         createdAt: new Date().toISOString()
       };
+      if (product) item.product = product;
       kitchen.shopping.push(item);
       newItems += 1;
     } else {
@@ -1842,6 +2010,12 @@ function addRecipeToShopping(kitchen, recipe, servings) {
       if (source) source.multiplier = roundAmount(source.multiplier + factor, 4);
       else item.sources.push({ recipeId: recipe.id, title: recipe.title, multiplier: factor });
       item.checked = false;
+      if (product && !item.product) {
+        item.product = product;
+        if (item.price === null || item.price === undefined) item.price = price;
+      } else if (!item.product && price !== null && (item.price === null || item.price === undefined)) {
+        item.price = price;
+      }
     }
     addedLines += 1;
   }
@@ -1873,10 +2047,15 @@ app.post('/api/shopping/manual', (req, res) => {
   }
   const unit = canonicalUnit(cleanString(req.body?.unit, 24));
   const price = parsePrice(req.body?.price);
+  const match = price === null ? findProductFor(kitchen, name) : null;
+  const product = match ? storeProductRef(match.store, match.product) : null;
+  const autoPrice = productPrice(match?.product);
   let item = findShoppingMatch(kitchen, name, unit);
   if (item) {
     if (amount !== null) item.amount = roundAmount((item.amount || 0) + amount, 2);
     if (price !== null) item.price = roundAmount((Number(item.price) || 0) + price, 2);
+    else if (autoPrice !== null && (item.price === null || item.price === undefined)) item.price = autoPrice;
+    if (product && !item.product) item.product = product;
     if (!item.sources.some((s) => s.recipeId === null)) {
       item.sources.push({ recipeId: null, title: 'Added manually', multiplier: 1 });
     }
@@ -1887,11 +2066,12 @@ app.post('/api/shopping/manual', (req, res) => {
       name,
       amount,
       unit,
-      price,
+      price: price !== null ? price : autoPrice,
       checked: false,
       sources: [{ recipeId: null, title: 'Added manually', multiplier: 1 }],
       createdAt: new Date().toISOString()
     };
+    if (product) item.product = product;
     kitchen.shopping.push(item);
   }
   saveStore();
@@ -1923,6 +2103,147 @@ app.post('/api/shopping/clear-checked', (req, res) => {
   saveStore();
   res.json({ shopping: kitchen.shopping });
 });
+
+// Adds up rows that name the same item, converting amounts to one unit.
+app.post('/api/shopping/combine', (req, res) => {
+  const kitchen = req.kitchen;
+  const groups = new Map();
+  for (const item of kitchen.shopping) {
+    const nameKey = normalizeItemName(item.name);
+    if (!nameKey) continue;
+    const unit = canonicalUnit(item.unit);
+    const scale = unitScale(unit);
+    const key = `${nameKey}|${scale ? `family:${scale.family}` : `unit:${unit}`}|${item.checked ? 'checked' : 'open'}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const mergedItems = new Map();
+  const removedIds = new Set();
+  for (const items of groups.values()) {
+    if (items.length < 2) continue;
+    // Use the biggest unit in the group so the total reads well (cups over spoons, pounds over ounces).
+    const target = items
+      .map((item) => ({ unit: canonicalUnit(item.unit), scale: unitScale(item.unit) }))
+      .sort((a, b) => (b.scale?.factor || 0) - (a.scale?.factor || 0))[0];
+    const unit = target.unit;
+    let amount = null;
+    let summedPrice = null;
+    let product = null;
+    let createdAt = items[0].createdAt || new Date().toISOString();
+    const sources = [];
+    for (const item of items) {
+      if (item.amount !== null && item.amount !== undefined) {
+        const converted = convertUnitAmount(Number(item.amount), item.unit, unit);
+        const value = converted === null || !Number.isFinite(converted) ? Number(item.amount) : converted;
+        amount = roundAmount((amount || 0) + value, 2);
+      }
+      if (item.price !== null && item.price !== undefined) {
+        summedPrice = roundAmount((summedPrice || 0) + Number(item.price), 2);
+      }
+      if (!product && item.product) product = item.product;
+      if (item.createdAt && String(item.createdAt) < String(createdAt)) createdAt = item.createdAt;
+      for (const source of item.sources || []) {
+        const recipeId = source.recipeId || null;
+        const title = source.title || 'Added manually';
+        const existing = sources.find((entry) => entry.recipeId === recipeId && entry.title === title);
+        if (existing) existing.multiplier = roundAmount((Number(existing.multiplier) || 0) + (Number(source.multiplier) || 1), 4);
+        else sources.push({ recipeId, title, multiplier: Number(source.multiplier) || 1 });
+      }
+      removedIds.add(item.id);
+    }
+    // A store product sets the price for the whole line. Otherwise the line prices add up.
+    let effectiveProduct = product;
+    let effectiveStore = null;
+    if (effectiveProduct) {
+      effectiveStore = (kitchen.settings?.stores || []).find((store) => store.id === effectiveProduct.storeId) || null;
+      const catalogProduct = (effectiveStore?.products || []).find(
+        (entry) => entry.id === effectiveProduct.productId || (entry.productId && entry.productId === effectiveProduct.productId)
+      );
+      if (catalogProduct) effectiveProduct = catalogProduct;
+    } else {
+      const match = findProductFor(kitchen, items[0].name);
+      if (match) {
+        effectiveStore = match.store;
+        effectiveProduct = match.product;
+      }
+    }
+    const catalogPrice = productPrice(effectiveProduct);
+    const price = catalogPrice !== null ? catalogPrice : summedPrice;
+    const ref = effectiveStore && effectiveProduct ? storeProductRef(effectiveStore, effectiveProduct) : effectiveProduct;
+    const merged = { ...items[0], amount, unit, price, sources, createdAt };
+    if (ref) merged.product = ref;
+    else delete merged.product;
+    mergedItems.set(items[0].id, merged);
+  }
+  const removed = removedIds.size - mergedItems.size;
+  if (removed > 0) {
+    const next = [];
+    for (const item of kitchen.shopping) {
+      if (mergedItems.has(item.id)) next.push(mergedItems.get(item.id));
+      else if (!removedIds.has(item.id)) next.push(item);
+    }
+    kitchen.shopping = next;
+    saveStore();
+  }
+  res.json({ mergedGroups: mergedItems.size, removed: Math.max(0, removed), shopping: kitchen.shopping });
+});
+
+// Fills in prices for open items from the selected store catalog. Kroger stores also read live prices.
+app.post('/api/shopping/prices', asyncRoute(async (req, res) => {
+  const kitchen = req.kitchen;
+  const store = activeStoreFor(kitchen);
+  if (!store) throw new ApiError(400, 'Choose a store in Settings first.');
+  const open = kitchen.shopping.filter((item) => !item.checked);
+  let matched = 0;
+  let updated = 0;
+  let searched = 0;
+  let live = false;
+  let liveError = '';
+  for (const item of open) {
+    let product = null;
+    if (item.product) {
+      product =
+        (store.products || []).find(
+          (entry) => entry.id === item.product.productId || (entry.productId && entry.productId === item.product.productId)
+        ) || null;
+    }
+    if (!product) product = matchCatalogProduct(item.name, store.products || []);
+    if (!product && krogerConfigured() && store.locationId && String(item.name || '').length >= 3 && searched < 12) {
+      try {
+        const found = await searchKrogerProducts(store.locationId, item.name);
+        searched += 1;
+        if (found.length) {
+          mergeCatalogProducts(store, found);
+          store.updatedAt = new Date().toISOString();
+          live = true;
+          product = matchCatalogProduct(item.name, store.products || []);
+        }
+      } catch (error) {
+        if (!liveError) liveError = error.message || 'Kroger did not answer.';
+      }
+    }
+    if (!product) continue;
+    matched += 1;
+    const price = productPrice(product);
+    const ref = storeProductRef(store, product);
+    const before = item.price === null || item.price === undefined ? null : Number(item.price);
+    const changed = before !== price && price !== null;
+    const refChanged = JSON.stringify(item.product || null) !== JSON.stringify(ref);
+    if (changed && price !== null) item.price = price;
+    if (refChanged) item.product = ref;
+    if (changed || refChanged) updated += 1;
+  }
+  if (updated > 0) saveStore();
+  res.json({
+    store: { id: store.id, name: store.name, zipCode: store.zipCode || '' },
+    checked: open.length,
+    matched,
+    updated,
+    live,
+    liveError,
+    shopping: kitchen.shopping
+  });
+}));
 
 /* --------------------------------- Pantry --------------------------------- */
 
@@ -2078,6 +2399,127 @@ app.post('/api/meal-plan/share', (req, res) => {
   res.json({ token: share.token, path: `/share/plan/${share.token}` });
 });
 
+/* --------------------------------- Stores --------------------------------- */
+
+app.get('/api/stores/search', asyncRoute(async (req, res) => {
+  const zip = cleanZip(req.query.zip);
+  if (!zip) throw new ApiError(400, 'Enter your ZIP code first.');
+  if (!krogerConfigured()) {
+    return res.json({
+      configured: false,
+      zip,
+      stores: [],
+      notice: 'Live store search needs Kroger keys on the server. Add your store by name instead.'
+    });
+  }
+  const stores = await searchKrogerLocations(zip);
+  res.json({
+    configured: true,
+    zip,
+    stores,
+    notice: stores.length ? '' : 'No Kroger stores were found near that ZIP. Add your store by name instead.'
+  });
+}));
+
+app.post('/api/stores', (req, res) => {
+  const kitchen = req.kitchen;
+  const settings = normalizeSettings(kitchen.settings);
+  kitchen.settings = settings;
+  const name = cleanString(req.body?.name, 80);
+  if (!name) throw new ApiError(400, 'Type the store name.');
+  const zipCode = cleanZip(req.body?.zipCode) || settings.zipCode;
+  if (!zipCode) throw new ApiError(400, 'Enter the ZIP code for this store.');
+  const locationId = cleanString(req.body?.locationId, 40);
+  const chain = cleanString(req.body?.chain, 40);
+  const address = cleanString(req.body?.address, 160);
+  const duplicate = settings.stores.some(
+    (store) =>
+      (locationId && store.locationId === locationId) ||
+      (!locationId && !store.locationId && normalizeItemName(store.name) === normalizeItemName(name) && store.zipCode === zipCode)
+  );
+  if (duplicate) throw new ApiError(409, 'That store is already on your list.');
+  const now = new Date().toISOString();
+  const store = { id: newId('st'), name, chain, zipCode, locationId, address, products: [], createdAt: now, updatedAt: now };
+  settings.stores.push(store);
+  if (!settings.activeStoreId) settings.activeStoreId = store.id;
+  saveStore();
+  res.status(201).json({ store: publicStore(store), settings: clientSettings(settings) });
+});
+
+app.delete('/api/stores/:id', (req, res) => {
+  const kitchen = req.kitchen;
+  const settings = normalizeSettings(kitchen.settings);
+  kitchen.settings = settings;
+  const index = settings.stores.findIndex((store) => store.id === req.params.id);
+  if (index === -1) throw new ApiError(404, 'Store not found.');
+  settings.stores.splice(index, 1);
+  if (settings.activeStoreId === req.params.id) settings.activeStoreId = settings.stores[0]?.id || '';
+  saveStore();
+  res.json({ settings: clientSettings(settings) });
+});
+
+app.get('/api/stores/:id/products', asyncRoute(async (req, res) => {
+  const kitchen = req.kitchen;
+  const store = (kitchen.settings.stores || []).find((entry) => entry.id === req.params.id);
+  if (!store) throw new ApiError(404, 'Store not found.');
+  const q = cleanString(req.query.q, 80);
+  let live = false;
+  let liveError = '';
+  if (krogerConfigured() && store.locationId && q.length >= 3) {
+    try {
+      const found = await searchKrogerProducts(store.locationId, q);
+      if (found.length) {
+        mergeCatalogProducts(store, found);
+        store.updatedAt = new Date().toISOString();
+        saveStore();
+        live = true;
+      }
+    } catch (error) {
+      liveError = error.message || 'Kroger did not answer.';
+    }
+  }
+  const products = filterCatalogProducts(store.products || [], q);
+  res.json({ products, live, liveError, productCount: (store.products || []).length, store: publicStore(store) });
+}));
+
+app.post('/api/stores/:id/products', (req, res) => {
+  const kitchen = req.kitchen;
+  const store = (kitchen.settings.stores || []).find((entry) => entry.id === req.params.id);
+  if (!store) throw new ApiError(404, 'Store not found.');
+  const name = cleanString(req.body?.name, 140);
+  if (!name) throw new ApiError(400, 'Type the product name.');
+  const price = parsePrice(req.body?.price);
+  if (price === null) throw new ApiError(400, 'Enter the product price.');
+  const brand = cleanString(req.body?.brand, 60);
+  const size = cleanString(req.body?.size, 40);
+  const productId = cleanString(req.body?.productId, 80);
+  const now = new Date().toISOString();
+  store.products = Array.isArray(store.products) ? store.products : [];
+  const existing = store.products.find(
+    (product) =>
+      (productId && (product.productId === productId || product.id === productId)) ||
+      (!productId &&
+        !product.productId &&
+        normalizeItemName(product.name) === normalizeItemName(name) &&
+        String(product.size || '').toLowerCase() === size.toLowerCase())
+  );
+  let product;
+  if (existing) {
+    existing.name = name;
+    existing.brand = brand;
+    existing.size = size;
+    existing.price = price;
+    existing.updatedAt = now;
+    product = existing;
+  } else {
+    product = { id: productId || newId('pr'), productId, name, brand, size, price, source: productId ? 'kroger' : 'manual', updatedAt: now };
+    store.products.unshift(product);
+  }
+  store.updatedAt = now;
+  saveStore();
+  res.status(201).json({ product, productCount: store.products.length, store: publicStore(store) });
+});
+
 /* --------------------------------- Settings ------------------------------- */
 
 app.patch('/api/settings', (req, res) => {
@@ -2094,6 +2536,14 @@ app.patch('/api/settings', (req, res) => {
     current.reader = req.body.reader;
   }
   if (req.body?.readerUrl !== undefined) current.readerUrl = cleanString(req.body.readerUrl, 500);
+  if (req.body?.zipCode !== undefined) current.zipCode = cleanZip(req.body.zipCode);
+  if (req.body?.activeStoreId !== undefined) {
+    const id = cleanString(req.body.activeStoreId, 90);
+    if (id && !current.stores.some((store) => store.id === id)) {
+      throw new ApiError(400, 'That store is not on your list.');
+    }
+    if (id) current.activeStoreId = id;
+  }
   if (current.reader === 'custom') {
     if (!current.readerUrl.includes('{url}')) {
       throw new ApiError(400, 'Enter a reader address with {url} where the page link goes, like https://reader.example/?url={url}.');
@@ -2111,7 +2561,7 @@ app.patch('/api/settings', (req, res) => {
   }
   kitchen.settings = normalizeSettings(current);
   saveStore();
-  res.json({ settings: kitchen.settings });
+  res.json({ settings: clientSettings(kitchen.settings) });
 });
 
 /* --------------------------------- Uploads -------------------------------- */

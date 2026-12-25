@@ -30,6 +30,9 @@ mise is your everyday cookbook. It is a self-hosted web app: save recipes from a
 - Quick filters and sort for Simple Recipes. Use the chips **Under 30 minutes**, **Under $2 a serving**, **Vegetarian** and **One pan** to narrow the list. Sort by **Fastest first** or **Cheapest first**. The food type and search filters work with them.
 - Pick a recipe for tonight. On Simple Recipes, press **What should I cook tonight?** to open one random Dinner or Main dish in the preview. If you picked a food type, mise picks from that type instead.
 - Scale servings in the preview. Use the − and + buttons beside **Serves** to change the servings. The ingredient amounts, the rough total cost and **Add to shopping list** use the new number. **Add to meal plan** uses it too.
+- Combine same items on the shopping list. When two rows name the same item, press **Combine same items** to add their amounts into one line. Units that measure the same thing convert first, such as cups and spoons, or grams and pounds. Prices add up too.
+- Stores and prices. In **Settings → Stores & prices**, enter your ZIP code and pick the stores you shop at. The shopping list shows prices from the store you picked. Press **Update prices** on the shopping list to fill prices from the products you picked for that store. With Kroger keys (`KROGER_CLIENT_ID` and `KROGER_CLIENT_SECRET`) on the server, mise finds Kroger stores near your ZIP and reads live prices.
+- Pick ingredients from a store. In the recipe editor, press **Pick from a store** to search a store and add a product as an ingredient. The recipe keeps the exact product, brand, size and price. The shopping list shows the store pick so you know what to buy. Shared links leave store picks out.
 - Metric units in previews. When your units are set to metric, recipe previews show spoons and cups as millilitres and grams. Change the choice in Settings.
 - Simple Recipes work offline. After the first visit, the app keeps the Simple Recipes list and photos on your device. You can open the list and read every recipe without a connection. Saving, planning and shopping still need the server.
 - Source health check runs every day. mise checks each cookbook source in the background and shows **Source is down** on a cookbook card or page when the last check failed. The result is kept with the cookbook cache. Set `MISE_HEALTH_SCHEDULE=off` to turn the daily check off.
@@ -137,6 +140,9 @@ At first start the app needs internet access for web recipe search, web fonts, t
 | `TAVILY_API_KEY` | empty | Optional key for Tavily in Find recipes |
 | `SEARXNG_URL` | `https://searxng.world` | SearXNG base URL for keyless search |
 | `OCR_CACHE_DIR` | `<data folder>/ocr-cache` | Folder for photo text data |
+| `KROGER_CLIENT_ID` | empty | Optional Kroger API client ID for store search and live prices |
+| `KROGER_CLIENT_SECRET` | empty | Optional Kroger API client secret for store search and live prices |
+| `KROGER_SCOPE` | `product.compact` | Optional Kroger token scope |
 
 Find recipes tries the optional keys first, then SearXNG. If SearXNG fails, it reads Bing results.
 

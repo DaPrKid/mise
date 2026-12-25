@@ -44,6 +44,7 @@ export default function EditRecipePage() {
         initial={recipe}
         mode="edit"
         submitLabel="Save changes"
+        settings={data.settings}
         onSave={handleSave}
         onCancel={() => navigate(`/recipes/${recipe.id}`)}
       />

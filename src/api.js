@@ -257,6 +257,8 @@ export const api = {
     }),
   deleteShoppingItem: (id) => request(`/api/shopping/${id}`, { method: 'DELETE' }),
   clearCheckedShopping: () => request('/api/shopping/clear-checked', { method: 'POST' }),
+  combineShopping: () => request('/api/shopping/combine', { method: 'POST', body: {} }),
+  refreshShoppingPrices: () => request('/api/shopping/prices', { method: 'POST', body: {} }),
 
   addPantryItem: (name) => request('/api/pantry', { method: 'POST', body: { name } }),
   deletePantryItem: (id) => request(`/api/pantry/${id}`, { method: 'DELETE' }),
@@ -271,6 +273,16 @@ export const api = {
   getSharedPlan: (token) => request(`/api/share/plan/${token}`),
 
   updateSettings: (payload) => request('/api/settings', { method: 'PATCH', body: payload }),
+
+  searchStores: (zip) => request(`/api/stores/search?zip=${encodeURIComponent(zip)}`),
+  addStore: (payload) => request('/api/stores', { method: 'POST', body: payload }),
+  deleteStore: (id) => request(`/api/stores/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  searchStoreProducts: (id, q = '') => {
+    const query = q ? `?q=${encodeURIComponent(q)}` : '';
+    return request(`/api/stores/${encodeURIComponent(id)}/products${query}`);
+  },
+  addStoreProduct: (id, payload) =>
+    request(`/api/stores/${encodeURIComponent(id)}/products`, { method: 'POST', body: payload }),
 
   uploadImage: (dataUrl) => request('/api/uploads/image', { method: 'POST', body: { dataUrl } }),
   getBackup: () => request('/api/backup'),

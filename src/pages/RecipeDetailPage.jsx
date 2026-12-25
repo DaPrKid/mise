@@ -42,6 +42,7 @@ import {
   fallbackImage,
   formatDuration,
   formatFactor,
+  formatPrice,
   formatRating,
   getAverageRating,
   scaleAmount,
@@ -656,6 +657,15 @@ export default function RecipeDetailPage() {
                       ) : null}
                       <span className="ing-name">{ingredient.name}</span>
                       {ingredient.note ? <span className="ing-note">, {ingredient.note}</span> : null}
+                      {ingredient.product ? (
+                        <span className="ing-product">
+                          {ingredient.product.storeName || 'Store'} ·{' '}
+                          {[ingredient.product.brand, ingredient.product.name, ingredient.product.size].filter(Boolean).join(' ')}
+                          {ingredient.product.price !== null && ingredient.product.price !== undefined
+                            ? ` · ${formatPrice(ingredient.product.price)}`
+                            : ''}
+                        </span>
+                      ) : null}
                     </div>
                   </li>
                 );

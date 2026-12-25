@@ -544,6 +544,7 @@ export default function FindPage() {
           mode="create"
           submitLabel="Save recipe"
           cookbooks={data.cookbooks}
+          settings={data.settings}
           showCookbooks
           onSave={handleSave}
           onCancel={() => setImported(null)}

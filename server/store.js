@@ -30,7 +30,14 @@ export function emptyKitchen() {
     planShares: [],
     favoriteSites: [],
     favoriteCookbooks: [],
-    settings: { units: 'original' }
+    settings: {
+      units: 'original',
+      reader: 'auto',
+      readerUrl: '',
+      zipCode: '',
+      activeStoreId: '',
+      stores: []
+    }
   };
 }
 
@@ -73,6 +80,49 @@ export function normalizeFavoriteCookbook(entry) {
   return result;
 }
 
+const ZIP_PATTERN = /^\d{5}(-\d{4})?$/;
+
+export function normalizeStoreProduct(product) {
+  if (!product || typeof product !== 'object') return null;
+  const name = String(product.name || '').trim().slice(0, 140);
+  if (!name) return null;
+  const id = String(product.id || product.productId || '').trim().slice(0, 80);
+  if (!id) return null;
+  return {
+    id,
+    productId: String(product.productId || '').trim().slice(0, 80),
+    name,
+    brand: String(product.brand || '').trim().slice(0, 60),
+    size: String(product.size || '').trim().slice(0, 40),
+    price: normalizePrice(product.price),
+    source: product.source === 'kroger' ? 'kroger' : 'manual',
+    updatedAt: typeof product.updatedAt === 'string' ? product.updatedAt : new Date().toISOString()
+  };
+}
+
+export function normalizeStore(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const id = String(entry.id || '').trim().slice(0, 90);
+  const name = String(entry.name || '').trim().slice(0, 80);
+  if (!id || !name) return null;
+  const zip = String(entry.zipCode || '').trim().slice(0, 10);
+  const now = new Date().toISOString();
+  return {
+    id,
+    name,
+    chain: String(entry.chain || '').trim().slice(0, 40),
+    zipCode: ZIP_PATTERN.test(zip) ? zip.slice(0, 5) : '',
+    locationId: String(entry.locationId || '').trim().slice(0, 40),
+    address: String(entry.address || '').trim().slice(0, 160),
+    products: (Array.isArray(entry.products) ? entry.products : [])
+      .map(normalizeStoreProduct)
+      .filter(Boolean)
+      .slice(0, 500),
+    createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : now,
+    updatedAt: typeof entry.updatedAt === 'string' ? entry.updatedAt : now
+  };
+}
+
 export function normalizeSettings(input) {
   const raw = input && typeof input === 'object' ? input : {};
   const reader = ['auto', 'off', 'custom'].includes(raw.reader) ? raw.reader : 'auto';
@@ -87,13 +137,20 @@ export function normalizeSettings(input) {
     }
   }
   if (!readerUrlOk) readerUrl = '';
-  if (reader === 'custom' && !readerUrl) {
-    return { units: raw.units === 'metric' ? 'metric' : 'original', reader: 'auto', readerUrl: '' };
-  }
+  const readerMode = reader === 'custom' && !readerUrl ? 'auto' : reader;
+  const zipRaw = String(raw.zipCode || '').trim().slice(0, 10);
+  const stores = (Array.isArray(raw.stores) ? raw.stores : [])
+    .map(normalizeStore)
+    .filter(Boolean)
+    .filter((store, index, arr) => arr.findIndex((other) => other.id === store.id) === index);
+  const wantedActive = typeof raw.activeStoreId === 'string' ? raw.activeStoreId : '';
   return {
     units: raw.units === 'metric' ? 'metric' : 'original',
-    reader,
-    readerUrl: reader === 'custom' ? readerUrl : ''
+    reader: readerMode,
+    readerUrl: readerMode === 'custom' ? readerUrl : '',
+    zipCode: ZIP_PATTERN.test(zipRaw) ? zipRaw.slice(0, 5) : '',
+    activeStoreId: stores.some((store) => store.id === wantedActive) ? wantedActive : stores[0]?.id || '',
+    stores
   };
 }
 

@@ -119,6 +119,34 @@ export function canonicalUnit(unit = '') {
   return UNIT_ALIAS_TO_CANONICAL.get(cleaned) || cleaned;
 }
 
+// Units that measure the same thing and can be added together after conversion.
+const UNIT_SCALES = {
+  tsp: { family: 'volume', factor: 1 },
+  tbsp: { family: 'volume', factor: 3 },
+  cup: { family: 'volume', factor: 48 },
+  ml: { family: 'volume', factor: 0.202884 },
+  l: { family: 'volume', factor: 202.884 },
+  g: { family: 'weight', factor: 1 },
+  kg: { family: 'weight', factor: 1000 },
+  oz: { family: 'weight', factor: 28.3495 },
+  lb: { family: 'weight', factor: 453.592 }
+};
+
+export function unitScale(unit = '') {
+  return UNIT_SCALES[canonicalUnit(unit)] || null;
+}
+
+// Converts an amount from one unit to another. Returns null when the units do not match.
+export function convertUnitAmount(amount, fromUnit, toUnit) {
+  const from = canonicalUnit(fromUnit);
+  const to = canonicalUnit(toUnit);
+  if (from === to) return Number(amount);
+  const a = UNIT_SCALES[from];
+  const b = UNIT_SCALES[to];
+  if (!a || !b || a.family !== b.family) return null;
+  return (Number(amount) * a.factor) / b.factor;
+}
+
 function titleCaseFirst(text = '') {
   const t = text.trim();
   return t ? t[0].toUpperCase() + t.slice(1) : t;

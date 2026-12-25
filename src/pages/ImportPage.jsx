@@ -807,6 +807,7 @@ export default function ImportPage() {
           mode="create"
           submitLabel="Save recipe"
           cookbooks={data.cookbooks}
+          settings={data.settings}
           showCookbooks
           draftKey={EDITOR_DRAFT_KEY}
           onSave={handleSave}

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ImagePlus, LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { Check, ImagePlus, LoaderCircle, Plus, Store, Trash2 } from 'lucide-react';
 import { api } from '../api.js';
-import { CATEGORY_META, fallbackImage } from '../lib/format.js';
+import { CATEGORY_META, fallbackImage, formatPrice } from '../lib/format.js';
 import { resizeImageFile } from '../lib/image.js';
+import StoreProductPicker from './StoreProductPicker.jsx';
 
 const emptyIngredient = () => ({ amount: '', unit: '', name: '', note: '', key: Math.random().toString(36).slice(2) });
 const emptyStep = () => ({ text: '', key: Math.random().toString(36).slice(2) });
@@ -61,6 +62,7 @@ function toInitialForm(initial) {
             unit: item.unit || '',
             name: item.name || '',
             note: item.note || '',
+            product: item.product || null,
             key: Math.random().toString(36).slice(2)
           }))
         : [emptyIngredient()],
@@ -116,11 +118,14 @@ export default function RecipeEditor({
   mode = 'create',
   submitLabel = 'Save recipe',
   cookbooks = [],
+  settings = null,
   showCookbooks = false,
   draftKey = '',
   onSave,
   onCancel
 }) {
+  const stores = settings?.stores || [];
+  const activeStoreId = settings?.activeStoreId || '';
   const [form, setForm] = useState(() => readEditorDraft(draftKey, initial));
 
   useEffect(() => {
@@ -136,6 +141,7 @@ export default function RecipeEditor({
   const [saving, setSaving] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
   const [photoError, setPhotoError] = useState('');
+  const [pickerOpen, setPickerOpen] = useState(false);
   const photoInputRef = useRef(null);
 
   const filledIngredientCount = useMemo(
@@ -171,6 +177,28 @@ export default function RecipeEditor({
 
   const addIngredient = () =>
     setForm((previous) => ({ ...previous, ingredients: [...previous.ingredients, emptyIngredient()] }));
+
+  const addStoreIngredient = (product) => {
+    setForm((previous) => {
+      const rows = previous.ingredients.map((item) => ({ ...item }));
+      const last = rows[rows.length - 1];
+      const row = {
+        amount: '',
+        unit: '',
+        name: product.name.toLowerCase(),
+        note: '',
+        product,
+        key: Math.random().toString(36).slice(2)
+      };
+      const lastEmpty = last && !last.name.trim() && !last.amount && !last.unit && !last.note && !last.product;
+      if (lastEmpty) rows[rows.length - 1] = row;
+      else rows.push(row);
+      return { ...previous, ingredients: rows };
+    });
+  };
+
+  const storeNameFor = (product) =>
+    stores.find((store) => store.id === product.storeId)?.name || product.storeName || 'Store';
 
   const removeIngredient = (index) =>
     setForm((previous) => ({
@@ -213,7 +241,8 @@ export default function RecipeEditor({
         amount: parseAmountInput(item.amount),
         unit: item.unit.trim().toLowerCase(),
         name: item.name.trim().toLowerCase(),
-        note: item.note.trim()
+        note: item.note.trim(),
+        product: item.product || null
       }))
       .filter((item) => item.name);
     if (!ingredients.length) {
@@ -434,51 +463,81 @@ export default function RecipeEditor({
             </div>
             <div className="ingredient-edit-list">
               {form.ingredients.map((item, index) => (
-                <div className="ingredient-edit-row" key={item.key}>
-                  <input
-                    className="input"
-                    inputMode="decimal"
-                    value={item.amount}
-                    onChange={(event) => updateIngredient(index, 'amount', event.target.value)}
-                    placeholder="1½"
-                    aria-label={`Amount for ingredient ${index + 1}`}
-                  />
-                  <input
-                    className="input"
-                    value={item.unit}
-                    onChange={(event) => updateIngredient(index, 'unit', event.target.value)}
-                    placeholder="cup"
-                    aria-label={`Unit for ingredient ${index + 1}`}
-                  />
-                  <input
-                    className="input"
-                    value={item.name}
-                    onChange={(event) => updateIngredient(index, 'name', event.target.value)}
-                    placeholder="Ingredient name"
-                    aria-label={`Name for ingredient ${index + 1}`}
-                  />
-                  <input
-                    className="input"
-                    value={item.note}
-                    onChange={(event) => updateIngredient(index, 'note', event.target.value)}
-                    placeholder="chopped, optional…"
-                    aria-label={`Note for ingredient ${index + 1}`}
-                  />
-                  <button
-                    type="button"
-                    className="icon-btn subtle"
-                    onClick={() => removeIngredient(index)}
-                    aria-label={`Remove ingredient ${index + 1}`}
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                <div className="ingredient-edit-item" key={item.key}>
+                  <div className="ingredient-edit-row">
+                    <input
+                      className="input"
+                      inputMode="decimal"
+                      value={item.amount}
+                      onChange={(event) => updateIngredient(index, 'amount', event.target.value)}
+                      placeholder="1½"
+                      aria-label={`Amount for ingredient ${index + 1}`}
+                    />
+                    <input
+                      className="input"
+                      value={item.unit}
+                      onChange={(event) => updateIngredient(index, 'unit', event.target.value)}
+                      placeholder="cup"
+                      aria-label={`Unit for ingredient ${index + 1}`}
+                    />
+                    <input
+                      className="input"
+                      value={item.name}
+                      onChange={(event) => updateIngredient(index, 'name', event.target.value)}
+                      placeholder="Ingredient name"
+                      aria-label={`Name for ingredient ${index + 1}`}
+                    />
+                    <input
+                      className="input"
+                      value={item.note}
+                      onChange={(event) => updateIngredient(index, 'note', event.target.value)}
+                      placeholder="chopped, optional…"
+                      aria-label={`Note for ingredient ${index + 1}`}
+                    />
+                    <button
+                      type="button"
+                      className="icon-btn subtle"
+                      onClick={() => removeIngredient(index)}
+                      aria-label={`Remove ingredient ${index + 1}`}
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  {item.product ? (
+                    <div className="ingredient-edit-product">
+                      <Store size={14} aria-hidden="true" />
+                      <span>
+                        {storeNameFor(item.product)} ·{' '}
+                        {[item.product.brand, item.product.name, item.product.size].filter(Boolean).join(' ')}
+                        {item.product.price !== null && item.product.price !== undefined
+                          ? ` · ${formatPrice(item.product.price)}`
+                          : ''}
+                      </span>
+                      <button
+                        type="button"
+                        className="text-action"
+                        onClick={() => updateIngredient(index, 'product', null)}
+                      >
+                        Remove link
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>
-            <button type="button" className="btn btn-soft btn-sm" onClick={addIngredient}>
-              <Plus size={15} aria-hidden="true" />
-              Add ingredient
-            </button>
+            <div className="ingredient-edit-actions">
+              <button type="button" className="btn btn-soft btn-sm" onClick={addIngredient}>
+                <Plus size={15} aria-hidden="true" />
+                Add ingredient
+              </button>
+              <button type="button" className="btn btn-soft btn-sm" onClick={() => setPickerOpen(true)}>
+                <Store size={15} aria-hidden="true" />
+                Pick from a store
+              </button>
+            </div>
+            <p className="field-hint">
+              Pick a product from a store to link it to an ingredient. The shopping list then shows the exact product and its store price.
+            </p>
           </section>
 
           <section className="form-card">
@@ -655,6 +714,14 @@ export default function RecipeEditor({
           {saving ? 'Saving…' : submitLabel}
         </button>
       </div>
+
+      <StoreProductPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        stores={stores}
+        activeStoreId={activeStoreId}
+        onPick={addStoreIngredient}
+      />
     </form>
   );
 }
